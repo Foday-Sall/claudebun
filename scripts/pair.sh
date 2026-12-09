@@ -14,6 +14,7 @@ cd "$ROOT"
 # Load .env WITHOUT overriding variables the caller already set (like the TS config).
 if [ -f .env ]; then
   while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
     case "$line" in ''|'#'*) continue ;; esac
     k="${line%%=*}"; v="${line#*=}"
     case "$k" in *[!A-Z0-9_]*) continue ;; esac

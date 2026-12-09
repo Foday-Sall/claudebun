@@ -67,6 +67,8 @@ export async function gowaConnected(): Promise<boolean> {
   }
 }
 
+const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+
 function safeName(s: string | undefined): string {
   return (s ?? "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "file";
 }
@@ -96,14 +98,19 @@ export async function saveWhatsAppMedia(
             : undefined);
       }
     }
-    if (!url && pathOrUrl && /^https?:\/\//.test(pathOrUrl)) url = pathOrUrl;
-    if (!url && pathOrUrl) url = cfg().gowaUrl + "/" + pathOrUrl.replace(/^\/+/, "");
-    if (!url) return undefined;
-    const res = await fetch(url, { headers: { Authorization: authHeader() } });
+    // Only ever fetch from GOWA itself: keep the path and rebuild the URL on
+    // our gowaUrl, so the basic-auth header never goes to a host from a payload.
+    const pick = url ?? pathOrUrl;
+    if (!pick) return undefined;
+    const u = new URL(pick, cfg().gowaUrl);
+    const res = await fetch(cfg().gowaUrl + u.pathname + u.search, {
+      headers: { Authorization: authHeader() }, redirect: "error",
+    });
     if (!res.ok) return undefined;
+    if (Number(res.headers.get("content-length") ?? "0") > MAX_MEDIA_BYTES) return undefined;
     const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length) return undefined;
-    const base = safeName(decodeURIComponent(url.split("?")[0]!.split("/").pop()));
+    if (!buf.length || buf.length > MAX_MEDIA_BYTES) return undefined;
+    const base = safeName(decodeURIComponent(pick.split("?")[0]!.split("/").pop() ?? ""));
     const ext = kind === "document" || base.includes(".") ? "" : `.${kind === "image" ? "jpg" : kind}`;
     const day = new Date().toISOString().slice(0, 10);
     const dir = `${cfg().uploadsDir}/${day}`;

@@ -22,7 +22,11 @@
       "Read(**/.env.*)",
       "Read(~/.claude.json)",
       "Read(~/.ssh/**)",
-      "Read(**/.git-credentials*)"
+      "Read(**/.git-credentials*)",
+      "Read(data/**)",
+      "Read(/proc/**)",
+      "Bash(printenv:*)",
+      "Bash(env:*)"
     ]
   }
 }

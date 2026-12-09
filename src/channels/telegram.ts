@@ -122,17 +122,19 @@ export async function startTelegramPolling(
   }
 }
 
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
 /** Download a Telegram file into uploads/ (getFile + file download). */
 export async function downloadTelegramFile(fileId: string, fileName?: string): Promise<string | undefined> {
   const c = cfg();
   try {
     const file = await tg("getFile", { file_id: fileId }, 15000);
     const path: string | undefined = file?.file_path;
-    if (!path) return undefined;
+    if (!path || (file?.file_size ?? 0) > MAX_FILE_BYTES) return undefined;
     const res = await fetch(`${c.telegramApi}/file/bot${c.telegramToken}/${path}`);
     if (!res.ok) throw new Error(`file download ${res.status}`);
     const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length) return undefined;
+    if (!buf.length || buf.length > MAX_FILE_BYTES) return undefined;
     const base = safeName(fileName ?? path.split("/").pop() ?? "file");
     const day = new Date().toISOString().slice(0, 10);
     const dir = `${c.uploadsDir}/${day}`;

@@ -57,7 +57,6 @@ if ! curl -sf -u "${GOWA_BASIC_AUTH_USER:-admin}:${GOWA_BASIC_AUTH_PASSWORD:-}" 
      "${GOWA_URL:-http://127.0.0.1:3011}/devices" >/dev/null 2>&1 \
    && command -v docker >/dev/null 2>&1; then
   log "starting GOWA WhatsApp bridge (docker compose)…"
-  set -a; . ./.env 2>/dev/null || true; set +a
   docker compose up -d 2>/dev/null || docker-compose up -d || warn "GOWA did not start — check docker"
 fi
 
