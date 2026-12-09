@@ -14,10 +14,17 @@
  * Webhook secrets compare constant-time; bodies are size-capped.
  */
 import { timingSafeEqual } from "node:crypto";
-import { cfg } from "./config";
-import { runClaude, pickModel, type ClaudeTurn, type ClaudeResult } from "./claude";
+import { cfg, VERSION } from "./config";
+import { internalSecret, runClaude, pickModel, type ClaudeTurn, type ClaudeResult } from "./claude";
 import { sessionRun, sessions } from "./session";
 import { handleCommand, sh, type CmdCtx } from "./commands";
+import { wrapUntrusted } from "./prompt-safety";
+import { getLevel } from "./security";
+import { isTimeoutError, recordTurn, watchdogBlocked, watchdogReset } from "./watchdog";
+import {
+  approveAll, createConfirm, expireStale, getConfirm, parseConfirmReply,
+  pendingForChat, resolveConfirm,
+} from "./confirm";
 import {
   addTask, countPendingTasks, dueTasks, enqueueRow, finishQueueRow, finishTask, getModel, getSession,
   logMessage, pendingQueueRows, pruneQueue, recordUpload, recentMessages, recentUploads,
@@ -156,6 +163,36 @@ export function startServer(deps: Partial<Deps> = {}) {
    * is left. `dedupe` (e.g. "telegram:<update_id>") makes redelivery a no-op.
    */
   function enqueueMessage(chatKey: string, inb: Inbound, dedupe?: string): void {
+    // ---- Bash-confirmation answers are consumed by the harness ---------
+    // BEFORE joining the chat's serial queue: the queue is exactly what is
+    // blocked waiting for this "yes" (the model's turn sits in the hook's
+    // poll). The reply approves/denies the pending command and never
+    // reaches the model.
+    if (!inb.noReply && !inb.scheduledPrompt) {
+      const pend = pendingForChat(chatKey);
+      if (pend) {
+        const ans = parseConfirmReply(inb.text);
+        if (ans) {
+          logMessage(inb.channel, inb.chatId, inb.senderName, inb.role, "in", inb.text);
+          let reply: string;
+          if (ans === "yes") {
+            resolveConfirm(pend.id, "allowed");
+            reply = "✅ Approved — the command will run now.";
+          } else if (ans === "no") {
+            resolveConfirm(pend.id, "denied");
+            reply = "🚫 Denied — Claude will skip that command and find another way.";
+          } else {
+            const n = approveAll(chatKey);
+            reply = `✅ Approved ${n} pending command(s) — Bash runs without asking for the next 10 minutes in this chat.`;
+          }
+          track((async () => {
+            await send(inb, reply);
+            logMessage(inb.channel, inb.chatId, "agent", inb.role, "out", reply);
+          })());
+          return; // not durably queued — the hook owns this turn now
+        }
+      }
+    }
     const rowId = enqueueRow(chatKey, inb, dedupe);
     if (rowId === null) return; // duplicate delivery — already queued/processed
     runQueued(rowId, chatKey, inb);
@@ -218,12 +255,27 @@ export function startServer(deps: Partial<Deps> = {}) {
           track(runSelfUpdate());
         } else if (cmd.action === "resetSession") {
           d.killSession(chatKey); // next message spawns fresh (or resumed) with the new state
+          watchdogReset(chatKey); // fresh session = fresh watchdog counters
+        } else if (cmd.action === "cycleSessions") {
+          sessions.cycleAll(); // /mode: every chat respawns with the new security flags
         }
         return;
       }
     }
 
     logMessage(inb.channel, inb.chatId, inb.senderName, inb.role, "in", inb.text);
+
+    // ---- watchdog circuit breaker ---------------------------------------
+    // A chat whose turns keep timing out (stuck loop, dying CLI, pathological
+    // task) would drain the allowance all night: every message kills the
+    // session, restarts a fresh one, and times out again. When tripped, refuse
+    // the model call until the cooldown expires, /new is used, or a turn works.
+    const blocked = watchdogBlocked(chatKey);
+    if (blocked) {
+      await send(inb, blocked);
+      logMessage(inb.channel, inb.chatId, "agent", inb.role, "out", blocked);
+      return;
+    }
 
     // Typing indicator immediately — fire-and-forget, never blocks the turn.
     const typing = inb.channel === "whatsapp" ? waTypingLoop(inb.chatId) : telegramTyping(inb.chatId);
@@ -320,6 +372,9 @@ export function startServer(deps: Partial<Deps> = {}) {
         onProgress: (n) => note(n),
       });
       if (ackTimer) clearTimeout(ackTimer);
+      // Count timeouts for the watchdog circuit breaker; a healthy turn
+      // resets the chat's counter.
+      recordTurn(chatKey, isTimeoutError(result.error));
       if (result.error) console.error(`[claude ${chatKey}]`, result.error);
 
       if (result.sessionId || session?.session_id) {
@@ -424,20 +479,64 @@ export function startServer(deps: Partial<Deps> = {}) {
       : d.sendTG(inb.chatId, text);
   }
 
+  /** Send to a chat by its "channel:id" key — used by the Bash-confirmation
+   * flow (the hook only knows the key, not an Inbound). */
+  function sendByKey(chatKey: string, text: string): Promise<void> {
+    const i = chatKey.indexOf(":");
+    if (i < 0) return Promise.resolve();
+    const channel = chatKey.slice(0, i);
+    const id = chatKey.slice(i + 1);
+    if (channel === "whatsapp") return d.sendWA(id, text);
+    if (channel === "telegram") return d.sendTG(id, text);
+    return Promise.resolve(); // cli: and other keys have no channel — will time out (deny)
+  }
+
+  function confirmMessage(p: { command: string; description?: string }): string {
+    const what = p.description ? ` (${p.description})` : "";
+    return [
+      `🔐 Bash approval needed${what}:`,
+      p.command.slice(0, 400),
+      "",
+      "Reply: yes to approve · no to deny · yes all to approve everything for 10 min",
+    ].join("\n");
+  }
+
+  // Notify the owner when a confirmation request dies of old age.
+  setInterval(() => {
+    for (const p of expireStale(cfg().confirmTimeoutMs)) {
+      void sendByKey(p.chatKey,
+        `⏱ No approval in time — command denied: ${p.command.slice(0, 200)}`).catch(() => {});
+    }
+  }, 15_000).unref?.();
+
   function buildPrompt(inb: Inbound, attachments: Attachment[], dyn: string[]): string {
     const lines: string[] = [];
     if (dyn.length) lines.push("<context>", dyn.join("\n\n"), "</context>", "");
-    const who = inb.senderName.replace(/[\r\n\[\]|]/g, " ").slice(0, 64);
+    // Sender name: sanitized AND wrapped — a display name can carry injected
+    // instructions just like a message body can.
+    const who = wrapUntrusted("sender-name", inb.senderName.replace(/[\r\n]/g, " ").slice(0, 64), 64);
     lines.push(
       `[${inb.channel} | from ${who} | ${inb.role}]` +
       `${inb.noReply ? " (event notification)" : ""}${inb.scheduledPrompt ? " (scheduled trigger)" : ""}`);
-    lines.push(inb.text);
-    for (const a of attachments) {
-      lines.push(a.failed
-        ? `[attachment: ${a.name ?? a.kind} — download failed, tell the sender]`
-        : `[attachment: ${a.path} (${a.kind}${a.name ? `, "${a.name}"` : ""}) — Read the file to see it]`);
+    // Prompt-injection defense (ported from claudeclaw): everything that
+    // crossed the trust boundary is wrapped as untrusted data. Scheduled
+    // triggers are system-authored — trusted.
+    if (inb.scheduledPrompt) {
+      lines.push(inb.text);
+    } else {
+      lines.push(wrapUntrusted("user-message", inb.text));
     }
-    if (inb.quote) lines.push(`[replying to an earlier message: "${inb.quote.slice(0, 200)}"]`);
+    for (const a of attachments) {
+      const label = a.name
+        ? `${a.kind}, "${wrapUntrusted("attachment-filename", a.name, 200)}"`
+        : a.kind;
+      lines.push(a.failed
+        ? `[attachment: ${label} — download failed, tell the sender]`
+        : `[attachment: ${a.path} (${label}) — Read the file to see it]`);
+    }
+    if (inb.quote) {
+      lines.push(`[replying to an earlier message: ${wrapUntrusted("replied-message", inb.quote.slice(0, 200), 200)}]`);
+    }
     return lines.join("\n");
   }
 
@@ -642,7 +741,33 @@ export function startServer(deps: Partial<Deps> = {}) {
       const url = new URL(req.url);
       try {
         if (req.method === "GET" && url.pathname === "/health") {
-          return Response.json({ ok: true });
+          return Response.json({ ok: true, version: VERSION, security: getLevel() });
+        }
+        // ---- internal: Bash-confirmation protocol (localhost, secret-gated) --
+        // The PreToolUse hook (src/hooks/bash-confirm.ts, registered in
+        // .claude/settings.json) POSTs a command, we message the chat, the
+        // owner's "yes" resolves the pending id, and the hook polls it.
+        if (url.pathname === "/internal/confirm" && (req.method === "POST" || req.method === "GET")) {
+          const secret = req.headers.get("x-internal-secret") ?? "";
+          if (!safeEq(secret, internalSecret())) return new Response("forbidden", { status: 401 });
+          if (req.method === "POST") {
+            const body = await readJsonCapped(req);
+            const chatKey = String(body?.chatKey ?? "");
+            const command = String(body?.command ?? "").slice(0, 500);
+            if (!chatKey.includes(":") || !command) return new Response("bad request", { status: 400 });
+            // Gate disabled → hook defers to Claude Code's normal permission rules
+            if (!cfg().bashConfirm) return Response.json({ decision: "allow" });
+            const p = createConfirm(chatKey, command,
+              typeof body?.description === "string" ? body.description.slice(0, 200) : undefined);
+            // Delivery failure is fine — the request times out and denies.
+            void sendByKey(chatKey, confirmMessage(p)).catch(() => {});
+            return Response.json({ id: p.id });
+          }
+          const p = getConfirm(url.searchParams.get("id") ?? "");
+          if (!p) return new Response("not found", { status: 404 });
+          return Response.json({
+            decision: p.state === "allowed" ? "allow" : p.state === "pending" ? "pending" : "deny",
+          });
         }
         if (req.method === "POST" && url.pathname === "/webhook/whatsapp") {
           const token = url.searchParams.get("token") ?? req.headers.get("x-webhook-token") ?? "";

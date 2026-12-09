@@ -111,6 +111,7 @@ Everything is also a normal conversation — commands are just shortcuts.
 | `/trigger +10m <task>` | schedule anything: `+30s +5m +2h 15:30 tomorrow 09:00 daily 09:00 every 10m` |
 | `/tasks` · `/task cancel <id>` | list / cancel triggers |
 | `/compact` | summarize this conversation now |
+| `/mode [level]` | security level: `locked\|strict\|moderate\|unrestricted` (admin to change) |
 | `/replymode whitelist\|all\|mute` (admin) | who the agent replies to (code-enforced) |
 | `/style <rule>` · `/style clear` | standing reply-style rules — injected into every reply |
 | `/contacts [remove <id>]` | per-person playbooks (how it treats each contact) |
@@ -183,6 +184,36 @@ that matters is **also enforced in code**:
   see USER/MEMORY/facts/skills, and recall is per-chat.
 - **Input hardening**: command paths are traversal-safe; FTS queries are
   phrase-quoted so user input is never parsed as FTS5 operators.
+
+### v1.5.0 — the security hardening layer
+
+- **Bash confirmation gate (harness-enforced)**: every Bash tool call from a
+  bot-spawned Claude session fires a `PreToolUse` hook (`src/hooks/`,
+  registered in `.claude/settings.json`) that messages the chat with the
+  exact command. Nothing runs until the owner replies **yes** — **no**
+  refuses, **yes all** opens a 10-minute auto-approve window, and silence
+  denies after `CONFIRM_TIMEOUT_MS` (default 4 min). The gate fails CLOSED:
+  server down, hook crash, or missing bun → deny. It cannot be prompted
+  away — Claude Code itself enforces the hook decision.
+- **Prompt-injection defense** (`src/prompt-safety.ts`): message text, quoted
+  replies, sender names and attachment filenames are wrapped in
+  `<untrusted-label-id>` tags with forged tags defanged, plus a system-prompt
+  line marking them as data, not instructions.
+- **Fail-closed allowlist**: `brain/ACCESS.json` with zero admins blocks
+  everyone at intake AND the daemon refuses to start — a missing/corrupt
+  access file can never silently open the bot to strangers.
+- **Four security levels** (`/mode` from chat): `locked` (read-only tools),
+  `strict` (no Bash/web), `moderate` (pinned to the project directory),
+  `unrestricted` (default). Warm sessions are cycled on change; the level
+  survives restarts (`data/SECURITY_LEVEL`). Guests are toolless at every
+  level.
+- **Symlink-safe path containment** (`src/paths.ts`): every harness-side
+  write (uploads, skill installs) resolves the real path first and verifies
+  containment — a symlink planted anywhere can't escape the base dir.
+- **Watchdog circuit breaker** (`src/watchdog.ts`): 3 consecutive timed-out
+  turns in a chat trip the breaker — further model calls are refused for
+  15 minutes (or until `/new`) so a stuck loop can't burn tokens all night.
+  Both thresholds are env-tunable.
 
 ## The brain/ directory
 

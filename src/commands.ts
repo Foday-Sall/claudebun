@@ -16,6 +16,8 @@ import {
   saveAccess, type ReplyMode,
 } from "./memory";
 import { humanDelay, parseWhen } from "./scheduler";
+import { getLevel, LEVEL_HELP, SECURITY_LEVELS, setLevel } from "./security";
+import { safeJoin } from "./paths";
 import type { Role } from "./memory";
 
 export interface CmdCtx {
@@ -30,7 +32,7 @@ export interface CmdResult {
   handled: boolean;
   reply?: string;
   /** server performs this after the reply is sent */
-  action?: "restart" | "update" | "resetSession";
+  action?: "restart" | "update" | "resetSession" | "cycleSessions";
 }
 
 export const MODEL_ALIASES: Record<string, string> = {
@@ -82,6 +84,7 @@ export function helpMenu(ctx: CmdCtx): string {
     "/tasks — my pending triggers",
     "/task cancel <id> — cancel a trigger",
     "/compact — summarize this conversation now (keeps it fast)",
+    "/mode [level] — security level: locked | strict | moderate | unrestricted",
     "/skills — my skill playbooks",
     `/skill install <git-url> — install a skill from a repo${adminNote}`,
     `/skill remove <name>${adminNote}`,
@@ -147,7 +150,9 @@ async function installSkill(url: string): Promise<string> {
     for (const c of candidates) {
       if (!existsSync(c)) continue;
       if (c.endsWith("SKILL.md")) {
-        cpSync(c, join(cfg().skillsDir, `${safe}.md`));
+        const dest = safeJoin(cfg().skillsDir, `${safe}.md`);
+        if (!dest) return "Bad skill name — refusing."; // symlink/traversal guard
+        cpSync(c, dest);
         installed = 1;
         break;
       }
@@ -158,7 +163,11 @@ async function installSkill(url: string): Promise<string> {
       const mds = readdirSync(tmp).filter((f) => f.endsWith(".md")).slice(0, 10);
       if (!mds.length) return "No .md skill files found in that repo.";
       mkdirSync(cfg().skillsDir, { recursive: true });
-      for (const f of mds) cpSync(join(tmp, f), join(cfg().skillsDir, f));
+      for (const f of mds) {
+        const dest = safeJoin(cfg().skillsDir, f);
+        if (!dest) continue; // traversal/symlink guard — skip, never escape
+        cpSync(join(tmp, f), dest);
+      }
       installed = mds.length;
     }
     return `Installed ${installed} skill file(s) from ${safe}. See /skills — active immediately.`;
@@ -343,6 +352,39 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
       };
     }
 
+    case "/mode": {
+      const cur = getLevel();
+      if (!arg) {
+        return {
+          handled: true,
+          reply: [
+            `Security level: ${cur} — ${LEVEL_HELP[cur]}`,
+            "",
+            "locked — read-only tools (Read/Grep/Glob)",
+            "strict — no Bash, no web tools",
+            "moderate — all tools, pinned to the project directory",
+            "unrestricted — all tools, no directory constraint",
+            "",
+            "Change it: /mode strict · /mode moderate · …",
+            "(Guests are never affected — they get no tools at every level.)",
+          ].join("\n"),
+        };
+      }
+      if (!admin) return { handled: true, reply: ADMIN_ONLY };
+      if (!(SECURITY_LEVELS as string[]).includes(arg.toLowerCase())) {
+        return { handled: true, reply: `Unknown level "${arg}". Try: locked | strict | moderate | unrestricted` };
+      }
+      const level = arg.toLowerCase() as ReturnType<typeof getLevel>;
+      setLevel(level);
+      // Kill every warm session so the next message respawns with the new
+      // flags and system prompt (--resume keeps conversation continuity).
+      return {
+        handled: true,
+        reply: `Security level: ${cur} → ${level} (${LEVEL_HELP[level]}). Applies from the next message — warm sessions were cycled.`,
+        action: "cycleSessions",
+      };
+    }
+
     case "/status": {
       if (!admin) {
         return { handled: true, reply: `uptime: ${fmtUptime(Date.now() - ctx.startedAt)} · model: ${getModel(ctx.chatKey)}` };
@@ -358,6 +400,7 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
           `claude-chat v${VERSION}`,
           `uptime: ${fmtUptime(Date.now() - ctx.startedAt)}`,
           `model: ${getModel(ctx.chatKey)} (this chat)`,
+          `security: ${getLevel()} (/mode)`,
           session?.session_id
             ? `session: active · ${session.turns} turns${session.summary ? " (compacted before)" : ""}`
             : "session: fresh",
@@ -461,7 +504,10 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
       if (op === "remove" || op === "rm") {
         const name = arg.split(/\s+/)[1] ?? "";
         if (!name || !listSkills().includes(name)) return { handled: true, reply: `No skill "${name}" — see /skills` };
-        rmSync(join(cfg().skillsDir, `${name}.md`));
+        // symlink/traversal guard: the name must resolve inside the skills dir
+        const target = safeJoin(cfg().skillsDir, `${name}.md`);
+        if (!target) return { handled: true, reply: `Refusing to remove "${name}" — resolves outside the skills dir.` };
+        rmSync(target);
         return { handled: true, reply: `Removed skill ${name}.` };
       }
       return { handled: true, reply: "Usage: /skill install <git-url> | /skill remove <name>" };

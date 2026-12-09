@@ -10,6 +10,7 @@ import { sessions } from "./session";
 import { closeDb, getSession, setSession } from "./db";
 import { startServer } from "./server";
 import { runHeartbeat } from "./heartbeat";
+import { loadAccess } from "./memory";
 import {
   deleteTelegramWebhook, setTelegramWebhook, startTelegramPolling,
 } from "./channels/telegram";
@@ -44,6 +45,22 @@ async function main(): Promise<void> {
   }
 
   // ---- default: server --------------------------------------------------------
+  // FAIL-CLOSED allowlist: a daemon with no admins configured would serve
+  // nobody and silently admit strangers in "all" mode — refuse to start.
+  // (Shipped after a vulnerability in the reference implementation.)
+  const access = loadAccess();
+  const admins = [...access.admins.whatsapp, ...access.admins.telegram];
+  const placeholders = admins.filter((a) => /^</.test(a.trim()));
+  if (!admins.length || placeholders.length === admins.length) {
+    console.error(
+      "FATAL: brain/ACCESS.json lists no real admins (file missing, corrupt, empty, or still on the template placeholders).\n" +
+      "An empty allowlist must block everyone, so the daemon refuses to start.\n" +
+      "Fix: add your WhatsApp number and/or Telegram chat id to admins in brain/ACCESS.json\n" +
+      "(see brain/ACCESS.example.json), then start again.",
+    );
+    process.exit(1);
+  }
+
   const server = startServer();
   console.log(`claude-chat server listening on :${server.port}`);
 

@@ -5,8 +5,12 @@
  * utility. Admins run with file/shell tools (self-management) + the
  * github-pat MCP server; guests get NO tools and a secret-scrubbed env.
  */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { cfg } from "./config";
 import { buildStaticContext, type Role } from "./memory";
+import { securityArgs } from "./security";
 import { killTree, spawnGroup } from "./proc";
 
 export interface ClaudeTurn {
@@ -20,6 +24,8 @@ export interface ClaudeTurn {
   staticContext?: string;
   /** Hash of staticContext — persistent sessions use it for change detection. */
   brainHash?: string;
+  /** Chat this turn belongs to — routes Bash confirmations to that chat. */
+  chatKey?: string;
 }
 
 export interface ClaudeResult {
@@ -41,11 +47,9 @@ export const TOOLS_GUEST = "";
 export const GUEST_DENY =
   "Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,mcp__*";
 
-/** Tool flags for a role — shared by the one-shot wrapper and live sessions. */
+/** Tool flags for a role under the current security level (see security.ts). */
 export function toolArgs(role: Role): string[] {
-  return role === "admin"
-    ? ["--allowedTools", TOOLS_ADMIN]
-    : ["--tools=", "--disallowedTools=" + GUEST_DENY];
+  return securityArgs(role, TOOLS_ADMIN, GUEST_DENY);
 }
 
 /** Files the model may never read, whatever any allowlist says (defense in depth). */
@@ -78,10 +82,17 @@ const RESUME_ERRORS = [
 
 export async function runClaude(t: ClaudeTurn): Promise<ClaudeResult> {
   const c = cfg();
-  const first = await spawn(c.claudeBin, buildClaudeArgs(t), t.role);
+  const first = await spawn(c.claudeBin, buildClaudeArgs(t), t.role, t.chatKey);
+  // Timeouts are labeled so the watchdog circuit breaker can count them.
+  if (first.timedOut) {
+    return { text: "", sessionId: null, error: `claude timed out after ${Math.round(c.claudeTimeoutMs / 1000)}s — killed the whole process tree; try again if this repeats` };
+  }
   // A stale/resumed-away session id: retry once with a fresh session.
   if (first.code !== 0 && RESUME_ERRORS.some((e) => first.stderr.includes(e) || first.stdout.includes(e))) {
-    const retry = await spawn(c.claudeBin, buildClaudeArgs({ ...t, sessionId: null }), t.role);
+    const retry = await spawn(c.claudeBin, buildClaudeArgs({ ...t, sessionId: null }), t.role, t.chatKey);
+    if (retry.timedOut) {
+      return { text: "", sessionId: null, error: `claude timed out after ${Math.round(c.claudeTimeoutMs / 1000)}s — killed the whole process tree; try again if this repeats` };
+    }
     return parseClaudeOutput(retry.stdout, retry.code, retry.stderr);
   }
   return parseClaudeOutput(first.stdout, first.code, first.stderr);
@@ -123,26 +134,58 @@ export function scrubbedEnv(): Record<string, string> {
   return out;
 }
 
-/** Env for a role's spawn: full for admins, secret-scrubbed for guests. */
-export function envFor(role: Role): Record<string, string> {
-  return role === "admin" ? { ...process.env } : scrubbedEnv();
+/** Env for a role's spawn: full for admins, secret-scrubbed for guests.
+ * Carries the Bash-confirmation routing vars when a chat is known — the
+ * PreToolUse hook (src/hooks/) uses them to ask that chat for its "yes". */
+export function envFor(role: Role, chatKey?: string): Record<string, string> {
+  const env = role === "admin" ? { ...process.env } : scrubbedEnv();
+  if (cfg().bashConfirm) {
+    env.CLAUDEBUN_PORT = String(process.env.CLAUDEBUN_PORT ?? String(cfg().port));
+    env.CLAUDEBUN_INTERNAL_SECRET = internalSecret();
+    env.CLAUDEBUN_CHAT_KEY = chatKey ?? "";
+    env.BASH_CONFIRM = process.env.BASH_CONFIRM ?? "1";
+  }
+  return env;
 }
 
+/**
+ * Shared secret between the server and its hook subprocesses. Generated once,
+ * persisted in data/internal-secret so it survives restarts (a fresh secret
+ * would deny in-flight confirmations after every restart). Mode 0600, never
+ * sent anywhere except localhost.
+ */
+export function internalSecret(): string {
+  if (internalSecretCache) return internalSecretCache;
+  try {
+    internalSecretCache = readFileSync(join(cfg().dataDir, "internal-secret"), "utf8").trim();
+    if (internalSecretCache) return internalSecretCache;
+  } catch { /* not created yet */ }
+  internalSecretCache = randomUUID().replace(/-/g, "");
+  mkdirSync(cfg().dataDir, { recursive: true });
+  writeFileSync(join(cfg().dataDir, "internal-secret"), internalSecretCache + "\n", { mode: 0o600 });
+  return internalSecretCache;
+}
+let internalSecretCache = "";
+
 /** One-shot spawn with a tree-wide timeout kill (stdin closed: no 3s wait). */
-function spawn(bin: string, args: string[], role: Role) {
-  return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+function spawn(bin: string, args: string[], role: Role, chatKey?: string) {
+  return new Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
     const c = cfg();
-    const g = spawnGroup([bin, ...args], { stdin: "ignore", env: { ...envFor(role), NO_COLOR: "1", TERM: "dumb" } });
+    let timedOut = false;
+    const g = spawnGroup([bin, ...args], { stdin: "ignore", env: { ...envFor(role, chatKey), NO_COLOR: "1", TERM: "dumb" } });
     // Drain both pipes concurrently so big outputs never deadlock the pipe.
     const stdout = new Response(g.proc.stdout).text();
     const stderr = new Response(g.proc.stderr).text();
-    const timer = setTimeout(() => killTree(g), c.claudeTimeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(g);
+    }, c.claudeTimeoutMs);
     g.proc.exited.then(async (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout: await stdout, stderr: await stderr });
+      resolve({ code, stdout: await stdout, stderr: await stderr, timedOut });
     }).catch(async () => {
       clearTimeout(timer);
-      resolve({ code: 1, stdout: await stdout, stderr: await stderr });
+      resolve({ code: 1, stdout: await stdout, stderr: await stderr, timedOut });
     });
   });
 }

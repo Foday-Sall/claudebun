@@ -141,6 +141,20 @@ export class ClaudeSessionManager {
     if (s) this.kill(s, "killed by command");
   }
 
+  /**
+   * Gracefully stop every live session but keep the manager running — used by
+   * /mode: the next message respawns each chat with the new security flags
+   * (--resume keeps conversation continuity).
+   */
+  cycleAll(): number {
+    let n = 0;
+    for (const s of [...this.live.values()]) {
+      this.kill(s, "security level change");
+      n++;
+    }
+    return n;
+  }
+
   killAll(): void {
     for (const s of [...this.live.values()]) this.kill(s, "shutdown");
     this.stop();
@@ -218,7 +232,7 @@ export class ClaudeSessionManager {
       "--append-system-prompt", t.staticContext ?? buildStaticContext(t.role),
     ];
     const g: GroupSpawn = spawnGroup([c.claudeBin, ...args], {
-      env: { ...envFor(t.role), NO_COLOR: "1", TERM: "dumb" },
+      env: { ...envFor(t.role, chatKey), NO_COLOR: "1", TERM: "dumb" },
     });
     const s: LiveSession = {
       chatKey, sessionId, model, role: t.role,

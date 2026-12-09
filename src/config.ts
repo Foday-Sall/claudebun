@@ -53,6 +53,14 @@ export interface Config {
   brainDir: string;
   skillsDir: string;
   tz: string;
+  /** Bash confirmation gate: every Bash tool call needs a chat "yes". */
+  bashConfirm: boolean;
+  /** How long to wait for the approval reply before denying (ms). */
+  confirmTimeoutMs: number;
+  /** Watchdog: trip the circuit breaker after N consecutive timeouts (0 = off). */
+  watchdogMaxTimeouts: number;
+  /** Watchdog: how long a tripped chat stays paused (ms). */
+  watchdogCooldownMs: number;
 }
 
 /** Resolve a user-provided path against the repo root when relative. */
@@ -93,7 +101,11 @@ export function cfg(): Config {
     brainDir: p(ROOT, env.BRAIN_DIR, "brain"),
     skillsDir: p(ROOT, env.SKILLS_DIR, "skills"),
     tz: env.TZ ?? "UTC",
+    bashConfirm: env.BASH_CONFIRM !== "0",
+    confirmTimeoutMs: parseInt(env.CONFIRM_TIMEOUT_MS ?? "240000", 10) || 240000,
+    watchdogMaxTimeouts: Math.max(0, parseInt(env.WATCHDOG_MAX_TIMEOUTS ?? "3", 10) || 0),
+    watchdogCooldownMs: parseInt(env.WATCHDOG_COOLDOWN_MS ?? "900000", 10) || 900000,
   };
 }
 
-export const VERSION = "1.4.0";
+export const VERSION = "1.5.0";

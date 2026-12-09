@@ -3,8 +3,9 @@
  * Outbound via REST /send/message; media downloaded to uploads/; read
  * receipts (blue ticks) via /message/:id/read; typing via /send/chat-presence.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { cfg } from "../config";
+import { containedDir } from "../paths";
 import { chunkText, mdToWhatsApp } from "../format";
 
 function authHeader(): string {
@@ -138,8 +139,9 @@ export async function saveWhatsAppMedia(
     const base = safeName(decodeURIComponent(pick.split("?")[0]!.split("/").pop() ?? ""));
     const ext = kind === "document" || base.includes(".") ? "" : `.${kind === "image" ? "jpg" : kind}`;
     const day = new Date().toISOString().slice(0, 10);
-    const dir = `${cfg().uploadsDir}/${day}`;
-    mkdirSync(dir, { recursive: true });
+    // Symlink-safe: resolve the real path and verify it stays inside the
+    // uploads dir BEFORE writing through it (containedDir throws otherwise).
+    const dir = containedDir(cfg().uploadsDir, `${cfg().uploadsDir}/${day}`);
     const local = `${dir}/${Date.now()}-${base}${ext}`;
     writeFileSync(local, buf);
     return local;

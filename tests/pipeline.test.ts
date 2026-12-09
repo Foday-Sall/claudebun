@@ -116,8 +116,13 @@ describe("webhook routing (injected pipeline)", () => {
     await c.server.idle();
     expect(c.calls.length).toBe(1);
     expect(c.calls[0].role).toBe("admin");
-    expect(c.calls[0].prompt).toContain("[whatsapp | from Foday | admin]");
+    // Sender names are wrapped as untrusted data (prompt-injection defense)
+    expect(c.calls[0].prompt).toContain("from <untrusted-sender-name-");
+    expect(c.calls[0].prompt).toContain("Foday");
+    expect(c.calls[0].prompt).toContain("| admin]");
+    // …and so is the message body
     expect(c.calls[0].prompt).toContain("hello agent");
+    expect(c.calls[0].prompt).toContain("<untrusted-user-message-");
     expect(c.sentWA.length).toBe(1);
     expect(c.sentWA[0]![1]).toBe("test reply");
   });

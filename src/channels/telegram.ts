@@ -3,8 +3,9 @@
  * Default mode is long-polling (no public HTTPS needed); the webhook route in
  * server.ts shares the same update handler when TELEGRAM_MODE=webhook.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { cfg } from "../config";
+import { containedDir } from "../paths";
 import { chunkText, mdToTelegramHtml } from "../format";
 
 export interface TgUpdate {
@@ -169,8 +170,9 @@ export async function downloadTelegramFile(fileId: string, fileName?: string): P
     if (!buf.length || buf.length > MAX_FILE_BYTES) return undefined;
     const base = safeName(fileName ?? path.split("/").pop() ?? "file");
     const day = new Date().toISOString().slice(0, 10);
-    const dir = `${c.uploadsDir}/${day}`;
-    mkdirSync(dir, { recursive: true });
+    // Symlink-safe: resolve the real path and verify it stays inside the
+    // uploads dir BEFORE writing through it (containedDir throws otherwise).
+    const dir = containedDir(c.uploadsDir, `${c.uploadsDir}/${day}`);
     const local = `${dir}/${Date.now()}-${base}`;
     writeFileSync(local, buf);
     return local;

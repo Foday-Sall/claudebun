@@ -10,6 +10,8 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cfg } from "./config";
 import { factsSnapshot, searchMessages } from "./db";
+import { UNTRUSTED_NOTE } from "./prompt-safety";
+import { dirScopePrompt, dirScoped } from "./security";
 
 export const BRAIN_BUDGET = 2000;
 export const STYLE_BUDGET = 1000;
@@ -102,10 +104,17 @@ export interface Admission {
  *               the owner out of their own agent).
  */
 export function admitSender(channel: "whatsapp" | "telegram", senderId: string): Admission {
+  const access = loadAccess();
+  // FAIL-CLOSED: an access file with NO admins at all blocks everyone — a
+  // missing/corrupted/emptied ACCESS.json must never silently open the bot
+  // to strangers in "all" mode. (The daemon also refuses to start like this.)
+  if (!access.admins.whatsapp.length && !access.admins.telegram.length) {
+    return { role: "guest", allowed: false, stranger: true };
+  }
   const role = classifySender(channel, senderId);
   const stranger = role === null;
   if (role === "admin") return { role, allowed: true, stranger: false };
-  const mode = loadAccess().settings.replyMode;
+  const mode = access.settings.replyMode;
   if (mode === "all") return { role: role ?? "guest", allowed: true, stranger };
   if (mode === "mute" && role === null) return { role: "guest", allowed: false, stranger };
   return { role: role ?? "guest", allowed: role === "guest" && mode !== "mute", stranger };
@@ -338,7 +347,9 @@ export function fnv1a(s: string): string {
 export function buildStaticContext(role: Role): string {
   const brain = loadBrain();
   const skills = listSkills();
-  const parts: string[] = [];
+  const parts: string[] = [UNTRUSTED_NOTE];
+  // Security level `moderate` pins the agent to the project directory.
+  if (role === "admin" && dirScoped()) parts.push(dirScopePrompt());
   // Owner's personal preferences and skills are for admins only; guests get
   // no personal context and no playbook list.
   if (role === "admin" && brain.user) parts.push("## User preferences", brain.user);

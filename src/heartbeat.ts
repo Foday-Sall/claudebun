@@ -10,6 +10,18 @@ import { redactSecrets } from "./guard";
 import { sendTelegram } from "./channels/telegram";
 import { sendWhatsApp } from "./channels/whatsapp";
 
+/**
+ * The chat where heartbeat Bash-confirmation requests land: the first admin
+ * (WhatsApp preferred, else Telegram). Every Bash tool call — including
+ * these scheduled ones — needs the owner's "yes" in a chat (harness gate).
+ */
+function heartbeatChatKey(): string | undefined {
+  const a = loadAccess();
+  if (a.admins.whatsapp.length) return `whatsapp:${a.admins.whatsapp[0]}`;
+  if (a.admins.telegram.length) return `telegram:${a.admins.telegram[0]}`;
+  return undefined;
+}
+
 export async function runHeartbeat(): Promise<string> {
   const brain = loadBrain();
   if (!brain.heartbeat.trim()) return ""; // nothing to check: no model call
@@ -23,7 +35,7 @@ export async function runHeartbeat(): Promise<string> {
     brain.heartbeat || "(brain/HEARTBEAT.md is empty — nothing to check)",
   ].join("\n");
 
-  const result = await runClaude({ prompt, role: "admin", model: process.env.HEARTBEAT_MODEL ?? "haiku" });
+  const result = await runClaude({ prompt, role: "admin", model: process.env.HEARTBEAT_MODEL ?? "haiku", chatKey: heartbeatChatKey() });
   const line = redactSecrets(
     result.text.split("\n").find((l) => /^(OK|ALERT)\b/i.test(l.trim())) ?? result.text.trim(),
   );
