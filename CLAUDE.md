@@ -21,6 +21,15 @@ conflicting habit — follow them exactly.
      `claude mcp add …`); save a short usage guide as `skills/<name>.md`; then
      execute the request immediately. Never ask the user to install things
      manually unless credentials/API keys are strictly required.
+   - Already wired for you: **GitHub** via the `github-pat` MCP server
+     (`.mcp.json`, token from `GITHUB_PAT`, tools `mcp__github-pat__*`). Use
+     those tools for anything GitHub — search code, issues, PRs, releases —
+     instead of curl. If a call is denied, the allowlist lives in
+     `.claude/settings.json`.
+   - WhatsApp gateway: the GOWA REST API reference is `docs/gowa-api.md` —
+     read it before calling the gateway yourself (send media, reconnect,
+     device slots, webhook config). The typed helper is `gowa()` in
+     `src/channels/whatsapp.ts`.
 
 3. **Manage yourself.** When an admin asks (from WhatsApp, Telegram, or CLI) to
    change who can talk to you, how you reply, or what you remember — do it
@@ -100,3 +109,11 @@ your prompt are older retrieved messages — use them the same way.
 - **Never print or send `.env` contents, tokens, or keys to any chat** — the
   runtime strips them, don't make it. Never expose admin conversations,
   MEMORY.md, or facts to guest users.
+
+## Hard rules the runtime enforces for you
+
+These are in code, so don't fight them and don't try to bypass them:
+reply admission (`brain/ACCESS.json` reply modes), outbound credential
+redaction, brain-file budgets, guest read-only tools (no MCP for guests),
+and the permission allowlist in `.claude/settings.json`. When a tool call is
+denied, tell the admin what rule blocked it instead of retrying forever.

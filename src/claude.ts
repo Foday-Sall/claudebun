@@ -21,8 +21,15 @@ export interface ClaudeResult {
   error?: string;
 }
 
-/** Admins get write access (self-management); guests get read-only chat. */
-export const TOOLS_ADMIN = "Read,Edit,Write,Bash";
+/**
+ * Admins get write access (self-management) + the github-pat MCP server;
+ * guests get read-only chat and never see MCP tools. The MCP allow rules must
+ * also be pre-approved here and in .claude/settings.json, or headless calls
+ * like get_me get blocked by the permission system. CLAUDE_ADMIN_TOOLS
+ * overrides the default list (e.g. to allow more MCP servers).
+ */
+export const TOOLS_ADMIN =
+  process.env.CLAUDE_ADMIN_TOOLS ?? "Read,Edit,Write,Bash,mcp__github-pat,mcp__github-pat__*";
 export const TOOLS_GUEST = "Read,Glob,Grep";
 
 export function buildClaudeArgs(t: ClaudeTurn): string[] {

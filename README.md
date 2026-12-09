@@ -40,6 +40,8 @@ files you send it, reads them, and never forgets.
 | 🗜 **Sessions never bloat** | Conversations auto-compact into summaries after ~30 turns — context stays small, continuity stays |
 | 📎 **Files** | Send photos/docs/voice from either app — saved, indexed, remembered, and readable by the agent |
 | 🛠 **Self-managing** | Installs its own skills (`/skill install <repo>`), MCP servers (`/mcp add`), updates itself (`/update`), restarts itself (`/restart`) |
+| 🐙 **GitHub tools built in** | `github-pat` MCP server pre-wired (`.mcp.json`) — search code, issues, PRs from chat. Admins only, allowed headless, guests never get MCP |
+| 📚 **Knows its own stack** | Full GOWA (WhatsApp bridge) API reference vendored at `docs/gowa-api.md` — the agent reads it before touching the gateway |
 | 🔐 **Access control** | `brain/ACCESS.json` — admins get full tool access, guests get read-only chat. Hot-reloaded, no restart |
 | 🩺 **Heartbeat** | Cron self-checks (health, WhatsApp link, disk, logs) with alerts pushed to your chats |
 | 🪶 **Zero dependencies** | 100% TypeScript on Bun + Bash. No npm install, no build step, no node_modules — ever |
@@ -82,6 +84,8 @@ Telegram ⇄ Bot API ──poll/webhook───►┘        │
                                               ├─ skills/   drop a .md file = new skill, instantly
                                               ├─ guard     outbound credential redaction
                                               ├─ scheduler SCHEDULE markers + /trigger → timed tasks
+                                              ├─ github    .mcp.json (github-pat MCP) + .claude/settings.json allowlist
+                                              ├─ docs/     gowa-api.md — vendored WhatsApp bridge API reference
                                               ├─ data/     SQLite: messages (FTS5), facts, tasks,
                                               │            uploads, sessions w/ auto-compacted summaries
                                               └─ uploads/  files from chats, day folders, indexed
@@ -182,16 +186,20 @@ in chat; no restart either way.
 
 ```
 ├── CLAUDE.md               # agent constitution (brain first, self-manage, facts, recall, guardrails)
+├── .mcp.json               # github-pat MCP server (token via GITHUB_PAT, never committed)
+├── .claude/settings.json   # headless permission allowlist + secret-read denials
 ├── brain/                  # live agent state — gitignored; *.example.* templates committed
 │   ├── ACCESS.json         # roles + reply mode (hot-reloaded)
 │   ├── USER.md MEMORY.md HEARTBEAT.md STYLE.md
 │   └── contacts/           # one <id>.md per person — how to treat them
 ├── skills/                 # playbooks; drop a .md file = new skill, instantly
+├── docs/
+│   └── gowa-api.md         # vendored GOWA/WhatsApp REST API reference the agent reads
 ├── src/
 │   ├── index.ts            # entry: server | --cli "msg" | --heartbeat
 │   ├── server.ts           # Bun.serve + pipeline (admission gate, queue, typing, recall, compaction, triggers)
 │   ├── scheduler.ts        # SCHEDULE marker protocol + "when" parser (TZ-aware)
-│   ├── claude.ts           # claude -p wrapper (admins: Read,Edit,Write,Bash; guests: read-only)
+│   ├── claude.ts           # claude -p wrapper (admins: Read,Edit,Write,Bash + github-pat MCP; guests: read-only)
 │   ├── memory.ts           # brain loading, reply modes, contacts, FTS recall, context builder
 │   ├── db.ts               # bun:sqlite: messages+FTS5, facts, sessions, tasks, uploads
 │   ├── commands.ts         # every /command, role-gated
@@ -212,10 +220,21 @@ Copy `.env.example` → `.env`. The important ones:
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | from @BotFather |
 | `GOWA_BASIC_AUTH_PASSWORD` | password for the WhatsApp bridge API |
+| `GITHUB_PAT` | GitHub token for the `github-pat` MCP server (see below) |
 | `CLAUDE_BIN` / `CLAUDE_MODEL` | path to `claude` / default model |
 | `COMPACT_AFTER_TURNS` | when to compact sessions (default 30) |
 | `TZ` | timezone for triggers and scheduling |
 | `HEARTBEAT_INTERVAL_MIN` | self-check cadence (cron) |
+
+### GitHub tools (MCP)
+
+`.mcp.json` wires the `github-pat` server to GitHub's hosted MCP endpoint;
+the token comes from `GITHUB_PAT` in `.env` (never committed). Headless
+permission is pre-approved three ways: `--allowedTools mcp__github-pat…` in
+`src/claude.ts` (admins only — guests never get MCP), the allowlist in
+`.claude/settings.json`, and `enableAllProjectMcpServers`. That settings file
+also denies reading `.env`, `~/.claude.json` and `~/.ssh` so tokens can't leak
+into a prompt.
 
 Everything else has sane defaults. `brain/ACCESS.json` is the only file you
 must personalize:

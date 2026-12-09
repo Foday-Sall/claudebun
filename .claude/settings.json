@@ -1,0 +1,28 @@
+{
+  "enableAllProjectMcpServers": true,
+  "permissions": {
+    "allow": [
+      "Read",
+      "Edit",
+      "Write",
+      "Glob",
+      "Grep",
+      "Bash(bun:*)",
+      "Bash(bun run:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git pull:*)",
+      "mcp__github-pat",
+      "mcp__github-pat__*"
+    ],
+    "deny": [
+      "Read(.env)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(~/.claude.json)",
+      "Read(~/.ssh/**)",
+      "Read(**/.git-credentials*)"
+    ]
+  }
+}
