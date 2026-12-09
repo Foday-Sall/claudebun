@@ -1,0 +1,13 @@
+{
+  "admins": {
+    "whatsapp": ["<your-number-tail>"],
+    "telegram": ["<your-telegram-chat-id>"]
+  },
+  "guests": {
+    "whatsapp": [],
+    "telegram": []
+  },
+  "settings": {
+    "replyMode": "whitelist"
+  }
+}
