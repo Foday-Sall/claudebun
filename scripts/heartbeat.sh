@@ -6,7 +6,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 # shellcheck disable=SC1091
-[ -f .env ] && { set -a; ./.env >/dev/null 2>&1 || true; set +a; }
+# .env is loaded by src/config.ts; sourcing it here would execute its values.
 mkdir -p data
 {
   echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') heartbeat tick ==="
