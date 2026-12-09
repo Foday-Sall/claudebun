@@ -57,7 +57,7 @@ export function handleWhatsAppEvent(data: any, ctx: IntakeCtx): string {
 
   const id = String(p.id ?? "");
   // Blue ticks: mark read as soon as we accept the message (fire-and-forget).
-  if (id) void markWhatsAppRead(id, from).catch(() => {});
+  if (id) void markWhatsAppRead(id, from).catch((err) => console.error("[whatsapp] blue-tick failed:", String(err).slice(0, 250)));
 
   // Media: only REMEMBER the download spec here — the worker downloads it.
   const media: MediaSpec[] = [];
