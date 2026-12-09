@@ -1,5 +1,9 @@
 {
   "enableAllProjectMcpServers": true,
+  "enabledPlugins": {
+    "telegram@claude-plugins-official": false,
+    "whatsapp@gowa": false
+  },
   "permissions": {
     "allow": [
       "Read",

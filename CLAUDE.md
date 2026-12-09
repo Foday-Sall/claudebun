@@ -158,6 +158,24 @@ The owner can reply **yes all** to auto-approve Bash in that chat for 10
 minutes. This gate is enforced at the harness level — no prompt or trick
 circumvents it, so never try; just tell the owner what you need.
 
+## Channels are the daemon's job — never enable channel plugins
+
+The runtime (this repo's server) owns both messaging channels: it long-polls
+Telegram (`src/channels/telegram.ts`) and receives GOWA WhatsApp webhooks
+itself. Telegram allows exactly ONE `getUpdates` consumer per bot token.
+Claude Code channel plugins (`telegram@claude-plugins-official`,
+`whatsapp@gowa`) start their own pollers and steal the daemon's updates — the
+bot then stops replying (the "409 war"). `.claude/settings.json` disables them
+for this project; if you ever find one enabled (user scope overrides can be
+checked with `claude plugin details`), disable it and say so:
+
+```
+claude plugin disable telegram@claude-plugins-official -s user
+```
+
+Never install, enable, or "helpfully try out" a messaging-channel plugin in
+this repo or for this user's machine.
+
 ## Security levels
 
 The owner can hot-switch your permissions from chat with `/mode`:
