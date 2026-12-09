@@ -33,7 +33,8 @@ describe("parseWhen", () => {
   test("recurring and daily", () => {
     expect(parseWhen("every 10m", NOW)!.repeatMs).toBe(600_000);
     expect(parseWhen("daily 09:00", NOW)!.repeatMs).toBe(86_400_000);
-    expect(parseWhen("every 1s", NOW)).toBeNull(); // sub-30s loops rejected
+    expect(parseWhen("every 1s", NOW)).toBeNull(); // sub-5min loops rejected
+    expect(parseWhen("every 1m", NOW)).toBeNull(); // sub-5min loops rejected
   });
 
   test("garbage is rejected", () => {
@@ -93,13 +94,15 @@ describe("format", () => {
 });
 
 describe("guard", () => {
-  test("token-shaped secrets are redacted from outbound text", () => {
+  test("token-shaped secrets are redacted from outbound text, incl. base64/hex", () => {
     process.env.TEST_SECRET_TOKEN = "supersecretvalue123";
+    const b64 = Buffer.from("supersecretvalue123").toString("base64");
     const out = redactSecrets(
-      "my key is ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567 and the password is supersecretvalue123");
+      `my key is ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567, the password is supersecretvalue123, b64 ${b64}`);
     expect(out).not.toContain("ghp_");
     expect(out).not.toContain("supersecretvalue123");
-    expect(out.match(/\[redacted\]/g)!.length).toBe(2);
+    expect(out).not.toContain(b64);
+    expect(out.match(/\[redacted\]/g)!.length).toBe(3);
     delete process.env.TEST_SECRET_TOKEN;
   });
 });
@@ -130,21 +133,26 @@ describe("memory context", () => {
 });
 
 describe("admission", () => {
-  test("whatsapp tail matching, modes, and stranger limiter", () => {
+  test("whatsapp full-number matching, modes, and stranger limiter", () => {
+    // exact full number (entries must be ≥8 digits — short suffixes no longer match)
     expect(classifySender("whatsapp", "2203552116@s.whatsapp.net")).toBe("admin");
     saveAccess({
-      admins: { whatsapp: ["3552116"], telegram: [] },
+      admins: { whatsapp: ["2203552116"], telegram: [] },
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "all" },
     });
-    expect(admitSender("whatsapp", "111222333@s.whatsapp.net").allowed).toBe(true);
-    expect(admitSender("whatsapp", "111222333@s.whatsapp.net").role).toBe("guest");
+    // same number with a short country prefix is still the same person
+    expect(classifySender("whatsapp", "02203552116@s.whatsapp.net")).toBe("admin");
+    // a number sharing the suffix but with a 4+ digit prefix is a DIFFERENT number
+    expect(classifySender("whatsapp", "99992203552116@s.whatsapp.net")).toBeNull();
+    expect(admitSender("whatsapp", "1112223333@s.whatsapp.net").allowed).toBe(true);
+    expect(admitSender("whatsapp", "1112223333@s.whatsapp.net").role).toBe("guest");
     saveAccess({
-      admins: { whatsapp: ["3552116"], telegram: [] },
+      admins: { whatsapp: ["2203552116"], telegram: [] },
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "mute" },
     });
-    expect(admitSender("whatsapp", "111222333@s.whatsapp.net").allowed).toBe(false);
+    expect(admitSender("whatsapp", "1112223333@s.whatsapp.net").allowed).toBe(false);
     expect(admitSender("whatsapp", "2203552116@s.whatsapp.net").allowed).toBe(true); // never locked out
     // limiter: 8 per hour per stranger
     const sid = "unit:stranger:" + Date.now();

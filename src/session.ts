@@ -21,7 +21,9 @@
 import { cfg } from "./config";
 import { buildStaticContext, type Role } from "./memory";
 import { killTree, spawnGroup, type GroupSpawn } from "./proc";
-import { DENIED_TOOLS, TOOLS_ADMIN, TOOLS_GUEST, type ClaudeResult, type ClaudeTurn } from "./claude";
+import {
+  DENIED_TOOLS, envFor, toolArgs, type ClaudeResult, type ClaudeTurn,
+} from "./claude";
 
 export interface SessionTurn extends ClaudeTurn {
   /** Emitted for every tool the session runs — used for progress notes. */
@@ -208,7 +210,7 @@ export class ClaudeSessionManager {
       "--verbose",
       "--model", model,
       "--max-turns", String(c.claudeMaxTurns),
-      "--allowedTools", t.role === "admin" ? TOOLS_ADMIN : TOOLS_GUEST,
+      ...toolArgs(t.role),
       "--disallowedTools", DENIED_TOOLS,
       ...(t.effort ? ["--effort", t.effort] : []),
       ...(t.role === "guest" ? ["--strict-mcp-config"] : []),
@@ -216,7 +218,7 @@ export class ClaudeSessionManager {
       "--append-system-prompt", t.staticContext ?? buildStaticContext(t.role),
     ];
     const g: GroupSpawn = spawnGroup([c.claudeBin, ...args], {
-      env: { ...process.env, NO_COLOR: "1", TERM: "dumb" },
+      env: { ...envFor(t.role), NO_COLOR: "1", TERM: "dumb" },
     });
     const s: LiveSession = {
       chatKey, sessionId, model, role: t.role,

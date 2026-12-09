@@ -3,7 +3,7 @@
  * ticks, CLI mode, compaction summaries). Live chat traffic goes through
  * src/session.ts (persistent stream-json sessions) — this is the cold-path
  * utility. Admins run with file/shell tools (self-management) + the
- * github-pat MCP server; guests are read-only and get no MCP servers at all.
+ * github-pat MCP server; guests get NO tools and a secret-scrubbed env.
  */
 import { cfg } from "./config";
 import { buildStaticContext, type Role } from "./memory";
@@ -29,14 +29,24 @@ export interface ClaudeResult {
 }
 
 /**
- * Admins get write access (self-management) + the github-pat MCP server;
- * guests get read-only chat and never see MCP tools. The MCP allow rules must
- * also be pre-approved here, or headless calls like get_me get blocked by the
- * permission system. CLAUDE_ADMIN_TOOLS overrides the default list.
+ * Admins get write access (self-management) + the github-pat MCP server.
+ * Guests get NO tools at all — not even read-only ones: the data dir (SQLite,
+ * facts, uploads) and the filesystem must stay unreachable to them. The MCP
+ * allow rules must be pre-approved here, or headless calls like get_me get
+ * blocked by the permission system. CLAUDE_ADMIN_TOOLS overrides the default.
  */
 export const TOOLS_ADMIN =
   process.env.CLAUDE_ADMIN_TOOLS ?? "Read,Edit,Write,Bash,mcp__github-pat,mcp__github-pat__*";
-export const TOOLS_GUEST = "Read,Glob,Grep";
+export const TOOLS_GUEST = "";
+export const GUEST_DENY =
+  "Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,mcp__*";
+
+/** Tool flags for a role — shared by the one-shot wrapper and live sessions. */
+export function toolArgs(role: Role): string[] {
+  return role === "admin"
+    ? ["--allowedTools", TOOLS_ADMIN]
+    : ["--tools=", "--disallowedTools=" + GUEST_DENY];
+}
 
 /** Files the model may never read, whatever any allowlist says (defense in depth). */
 export const DENIED_TOOLS =
@@ -50,7 +60,7 @@ export function buildClaudeArgs(t: ClaudeTurn): string[] {
     "--verbose",
     "--model", t.model ?? c.claudeModel,
     "--max-turns", String(c.claudeMaxTurns),
-    "--allowedTools", t.role === "admin" ? TOOLS_ADMIN : TOOLS_GUEST,
+    ...toolArgs(t.role),
     "--disallowedTools", DENIED_TOOLS,
     ...(t.effort ? ["--effort", t.effort] : []),
     ...(t.role === "guest" ? ["--strict-mcp-config"] : []),
@@ -68,10 +78,10 @@ const RESUME_ERRORS = [
 
 export async function runClaude(t: ClaudeTurn): Promise<ClaudeResult> {
   const c = cfg();
-  const first = await spawn(c.claudeBin, buildClaudeArgs(t));
+  const first = await spawn(c.claudeBin, buildClaudeArgs(t), t.role);
   // A stale/resumed-away session id: retry once with a fresh session.
   if (first.code !== 0 && RESUME_ERRORS.some((e) => first.stderr.includes(e) || first.stdout.includes(e))) {
-    const retry = await spawn(c.claudeBin, buildClaudeArgs({ ...t, sessionId: null }));
+    const retry = await spawn(c.claudeBin, buildClaudeArgs({ ...t, sessionId: null }), t.role);
     return parseClaudeOutput(retry.stdout, retry.code, retry.stderr);
   }
   return parseClaudeOutput(first.stdout, first.code, first.stderr);
@@ -102,11 +112,27 @@ export function parseClaudeOutput(stdout: string, code: number, stderr: string):
   }
 }
 
-/** One-shot spawn with a tree-wide timeout kill. */
-function spawn(bin: string, args: string[]) {
+/** Guest turns run without secrets in the environment (defence in depth on top of no tools). */
+const SECRET_ENV_RE = /(token|key|pass|secret|auth|cred|_pat$)/i;
+export function scrubbedEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v !== "string") continue;
+    if (/^(ANTHROPIC_|CLAUDE_CODE_)/.test(k) || !SECRET_ENV_RE.test(k)) out[k] = v;
+  }
+  return out;
+}
+
+/** Env for a role's spawn: full for admins, secret-scrubbed for guests. */
+export function envFor(role: Role): Record<string, string> {
+  return role === "admin" ? { ...process.env } : scrubbedEnv();
+}
+
+/** One-shot spawn with a tree-wide timeout kill (stdin closed: no 3s wait). */
+function spawn(bin: string, args: string[], role: Role) {
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     const c = cfg();
-    const g = spawnGroup([bin, ...args], { env: { ...process.env, NO_COLOR: "1", TERM: "dumb" } });
+    const g = spawnGroup([bin, ...args], { stdin: "ignore", env: { ...envFor(role), NO_COLOR: "1", TERM: "dumb" } });
     // Drain both pipes concurrently so big outputs never deadlock the pipe.
     const stdout = new Response(g.proc.stdout).text();
     const stderr = new Response(g.proc.stderr).text();

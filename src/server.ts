@@ -11,8 +11,10 @@
  * SCHEDULE markers into timed triggers. Queued messages survive restarts and
  * are replayed on boot; compaction runs detached so it never blocks the next
  * message; typing indicators fire-and-forget so a stalled GOWA costs nothing.
+ * Webhook secrets compare constant-time; bodies are size-capped.
  */
-import { cfg, VERSION } from "./config";
+import { timingSafeEqual } from "node:crypto";
+import { cfg } from "./config";
 import { runClaude, pickModel, type ClaudeTurn, type ClaudeResult } from "./claude";
 import { sessionRun, sessions } from "./session";
 import { handleCommand, sh, type CmdCtx } from "./commands";
@@ -91,6 +93,22 @@ export interface Inbound {
 }
 
 const NOREPLY = "NOREPLY";
+
+const MAX_BODY = 1_000_000;
+
+/** Constant-time string compare so webhook secrets can't be guessed by timing. */
+function safeEq(a: string, b: string): boolean {
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+/** Read a JSON body with a hard size cap (webhooks must never buffer the world). */
+async function readJsonCapped(req: Request): Promise<any> {
+  if (Number(req.headers.get("content-length") ?? "0") > MAX_BODY) return null;
+  const text = await req.text();
+  if (text.length > MAX_BODY) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
 
 export function startServer(deps: Partial<Deps> = {}) {
   const d: Deps = {
@@ -302,6 +320,7 @@ export function startServer(deps: Partial<Deps> = {}) {
         onProgress: (n) => note(n),
       });
       if (ackTimer) clearTimeout(ackTimer);
+      if (result.error) console.error(`[claude ${chatKey}]`, result.error);
 
       if (result.sessionId || session?.session_id) {
         // NOTE: keep the stored model (the /model pin) — routing is per-message
@@ -315,8 +334,16 @@ export function startServer(deps: Partial<Deps> = {}) {
       const extracted = extractSchedules(
         result.error && !result.text ? "" : result.text,
       );
+      // Only the owner's chat may schedule, and a scheduled run may not
+      // reschedule itself (no self-spawning loops).
+      if (inb.role !== "admin" || inb.scheduledPrompt) {
+        extracted.schedules.length = 0;
+        extracted.bad.length = 0;
+      }
       let text = result.error && !result.text
-        ? `error: ${result.error}`
+        ? inb.role === "admin"
+          ? `error: ${result.error}`
+          : "Sorry — I couldn't finish that. Please try again."
         : extracted.text || "(no reply)";
       if (extracted.schedules.length || extracted.bad.length) {
         const notes: string[] = [];
@@ -351,8 +378,10 @@ export function startServer(deps: Partial<Deps> = {}) {
         track(p);
       }
     } catch (err) {
-      const msg = `error: ${err instanceof Error ? err.message : String(err)}`;
-      console.error(`[pipeline ${chatKey}]`, msg);
+      console.error(`[pipeline ${chatKey}]`, err instanceof Error ? err.message : String(err));
+      const msg = inb.role === "admin"
+        ? `error: ${err instanceof Error ? err.message : String(err)}`
+        : "Sorry — something went wrong on my side. Please try again.";
       try { await send(inb, msg); } catch { /* channel down */ }
     } finally {
       typing.stop();
@@ -398,8 +427,9 @@ export function startServer(deps: Partial<Deps> = {}) {
   function buildPrompt(inb: Inbound, attachments: Attachment[], dyn: string[]): string {
     const lines: string[] = [];
     if (dyn.length) lines.push("<context>", dyn.join("\n\n"), "</context>", "");
+    const who = inb.senderName.replace(/[\r\n\[\]|]/g, " ").slice(0, 64);
     lines.push(
-      `[${inb.channel} | from ${inb.senderName} | ${inb.role}]` +
+      `[${inb.channel} | from ${who} | ${inb.role}]` +
       `${inb.noReply ? " (event notification)" : ""}${inb.scheduledPrompt ? " (scheduled trigger)" : ""}`);
     lines.push(inb.text);
     for (const a of attachments) {
@@ -454,17 +484,10 @@ export function startServer(deps: Partial<Deps> = {}) {
       const from = p.from ?? p.chat_id;
       const gate = admit("whatsapp", String(from ?? ""));
       if (!gate.ok || String(p.chat_id ?? "").endsWith("@g.us")) return "ok";
-      const role = gate.role;
+      // Reactions are logged only — no model call, so a reaction costs nothing.
       const emoji = String(p.reaction ?? "");
-      enqueueMessage(`whatsapp:${from}`, {
-        channel: "whatsapp", chatId: String(from), senderId: String(from),
-        senderName: String(p.from_name ?? p.sender_display_name ?? String(from).split("@")[0]),
-        role,
-        text: emoji
-          ? `[event: reaction] ${p.from_name ?? "The sender"} reacted ${emoji} to your earlier message.`
-          : "[event: reaction] The sender removed their reaction from your earlier message.",
-        media: [], noReply: true,
-      }, `whatsapp:react:${p.id ?? ""}:${emoji || "none"}`);
+      logMessage("whatsapp", String(from), String(p.from_name ?? from), gate.role, "in",
+        emoji ? `[reaction] ${emoji}` : "[reaction removed]");
       return "ok";
     }
 
@@ -619,17 +642,14 @@ export function startServer(deps: Partial<Deps> = {}) {
       const url = new URL(req.url);
       try {
         if (req.method === "GET" && url.pathname === "/health") {
-          return Response.json({
-            ok: true, version: VERSION, uptime: Date.now() - d.startedAt,
-            telegram: cfg().telegramToken ? cfg().telegramMode : "unset",
-          });
+          return Response.json({ ok: true });
         }
         if (req.method === "POST" && url.pathname === "/webhook/whatsapp") {
           const token = url.searchParams.get("token") ?? req.headers.get("x-webhook-token") ?? "";
-          if (cfg().webhookToken && token !== cfg().webhookToken) {
+          if (!cfg().webhookToken || !safeEq(token, cfg().webhookToken)) {
             return new Response("forbidden", { status: 401 });
           }
-          const data = await req.json().catch(() => null);
+          const data = await readJsonCapped(req);
           if (!data) return new Response("bad json", { status: 400 });
           // Media download is deferred to the worker — this acks in ms.
           const status = await handleWhatsAppEvent(data);
@@ -637,10 +657,10 @@ export function startServer(deps: Partial<Deps> = {}) {
         }
         if (req.method === "POST" && url.pathname === "/webhook/telegram") {
           const secret = req.headers.get("x-telegram-bot-api-secret-token") ?? "";
-          if (cfg().telegramSecret && secret !== cfg().telegramSecret) {
+          if (cfg().telegramMode !== "webhook" || !cfg().telegramSecret || !safeEq(secret, cfg().telegramSecret)) {
             return new Response("forbidden", { status: 401 });
           }
-          const update = await req.json().catch(() => null);
+          const update = await readJsonCapped(req);
           if (!update) return new Response("bad json", { status: 400 });
           track(handleTelegramUpdate(update).catch(() => {})); // ack fast; Telegram retries on timeout
           return new Response("ok", { status: 200 });

@@ -132,11 +132,11 @@ function listTasksReply(ctx: CmdCtx): string {
 }
 
 async function installSkill(url: string): Promise<string> {
-  if (!/^https?:\/\/\S+$/.test(url)) return "Give me a git URL: /skill install https://github.com/user/repo";
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+?(\.git)?\/?$/.test(url)) return "Give me a GitHub repo URL: /skill install https://github.com/user/repo";
   const name = url.replace(/\/+$/, "").split("/").pop()!.replace(/\.git$/, "") || "skill";
   const safe = name.replace(/[^a-zA-Z0-9._-]/g, "-");
   const tmp = join(ROOT, "data", "skill-tmp", `${safe}-${Date.now()}`);
-  const clone = await sh("git", ["clone", "--depth", "1", url, tmp], 60000);
+  const clone = await sh("git", ["clone", "--depth", "1", "--", url, tmp], 60000);
   if (clone.code !== 0) return `clone failed: ${clone.out.slice(0, 200)}`;
   try {
     // Accept: repo with SKILL.md, repo of *.md playbooks, or repo with skills/ dir
@@ -323,6 +323,7 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
           ].join("\n"),
         };
       }
+      if (!admin) return { handled: true, reply: ADMIN_ONLY };
       const model = normalizeModel(arg);
       if (!model) {
         return { handled: true, reply: `Unknown model "${arg}". Try: /model sonnet | opus | haiku` };
@@ -343,6 +344,9 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
     }
 
     case "/status": {
+      if (!admin) {
+        return { handled: true, reply: `uptime: ${fmtUptime(Date.now() - ctx.startedAt)} · model: ${getModel(ctx.chatKey)}` };
+      }
       const stats = messageStats();
       const session = getSession(ctx.chatKey);
       const brain = loadBrain();
@@ -413,6 +417,7 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
         if (!admin) return { handled: true, reply: ADMIN_ONLY };
         return { handled: true, reply: cancelTask(id, ctx.chatKey) ? `Trigger #${id} cancelled.` : `No pending #${id} in this chat.` };
       }
+      if (!admin) return { handled: true, reply: ADMIN_ONLY };
       const tm = arg.match(/^(\S+)\s+([\s\S]+)$/);
       if (!tm) return { handled: true, reply: "Usage: /trigger <when> <task> — e.g. /trigger +10m check the deploy" };
       const when = parseWhen(tm[1]!);
@@ -490,16 +495,20 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
     }
 
     case "/style":
+      if (!admin) return { handled: true, reply: ADMIN_ONLY };
       return { handled: true, reply: styleReply(ctx, arg) };
 
     case "/contacts":
+      if (!admin) return { handled: true, reply: ADMIN_ONLY };
       return { handled: true, reply: contactsReply(ctx, arg) };
 
     case "/facts":
+      if (!admin) return { handled: true, reply: ADMIN_ONLY };
       return { handled: true, reply: factsReply(arg) };
 
     case "/update":
       if (!admin) return { handled: true, reply: ADMIN_ONLY };
+      if (process.env.ALLOW_SELF_UPDATE !== "1") return { handled: true, reply: "Self-update is off. Set ALLOW_SELF_UPDATE=1 in .env to enable it." };
       if (!existsSync(join(ROOT, ".git"))) return { handled: true, reply: "This install isn't a git checkout — /update needs git." };
       return { handled: true, reply: "Pulling latest code and restarting…", action: "update" };
 
@@ -508,6 +517,7 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
       return { handled: true, reply: "Restarting — back in a few seconds.", action: "restart" };
 
     case "/memory": {
+      if (!admin) return { handled: true, reply: ADMIN_ONLY };
       const brain = loadBrain();
       const facts = listFacts().length;
       return {

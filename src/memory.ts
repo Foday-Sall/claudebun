@@ -60,16 +60,23 @@ export function saveAccess(a: Access): void {
 
 /**
  * WhatsApp sender IDs arrive as full JIDs (2201234567@s.whatsapp.net), so
- * entries match on the tail of the local part ("1234567" matches any country
- * prefix, minimum 5 digits). Telegram chat IDs match exactly.
+ * entries are full numbers: exact match, or the same number with a short
+ * country-code prefix (≤3 digits). Telegram chat IDs match exactly.
  */
 export function classifySender(channel: "whatsapp" | "telegram", senderId: string): Role | null {
   if (!senderId) return null;
   const access = loadAccess();
   if (channel === "whatsapp") {
     const local = senderId.split("@")[0];
+    // Exact number, or the same number with a short country-code prefix. A bare
+    // suffix match would let a short entry admit any number that ends with it
+    // (e.g. entry "552116" matching 9552116 or 1552116). Entries must be the
+    // full number (≥8 digits) — see brain/ACCESS.example.json.
     const tailMatch = (list: string[]) =>
-      list.some((e) => e.length >= 5 && local.endsWith(e.replace(/@\S+$/, "")));
+      list.some((raw) => {
+        const e = raw.replace(/@\S+$/, "");
+        return e.length >= 8 && (local === e || (local.endsWith(e) && local.length - e.length <= 3));
+      });
     if (tailMatch(access.admins.whatsapp)) return "admin";
     if (tailMatch(access.guests.whatsapp)) return "guest";
     return null;
@@ -115,6 +122,9 @@ const rateBuckets = new Map<string, number[]>();
  * Admins and listed guests are never limited. O(window) per check, bounded memory.
  */
 export function rateLimitStranger(senderId: string, now = Date.now()): boolean {
+  if (rateBuckets.size > 5000) {
+    for (const [k, v] of rateBuckets) if (!v.some((t) => now - t < STRANGER_WINDOW_MS)) rateBuckets.delete(k);
+  }
   const bucket = rateBuckets.get(senderId)?.filter((t) => now - t < STRANGER_WINDOW_MS) ?? [];
   if (bucket.length >= STRANGER_MAX) {
     rateBuckets.set(senderId, bucket);
@@ -329,14 +339,16 @@ export function buildStaticContext(role: Role): string {
   const brain = loadBrain();
   const skills = listSkills();
   const parts: string[] = [];
-  if (brain.user) parts.push("## User preferences", brain.user);
+  // Owner's personal preferences and skills are for admins only; guests get
+  // no personal context and no playbook list.
+  if (role === "admin" && brain.user) parts.push("## User preferences", brain.user);
   if (brain.style) parts.push("## Owner's style rules (set by the owner — follow exactly)", brain.style);
   if (role === "admin") {
     if (brain.memory) parts.push("## Memory (project & system state)", brain.memory);
     const facts = factsSnapshot();
     if (facts) parts.push("## Facts (exact durable details, newest first — ground truth)", facts);
   }
-  if (skills.length) {
+  if (skills.length && role === "admin") {
     parts.push(
       "## Skills",
       "If a task matches a playbook, Read skills/<name>.md and follow it:",

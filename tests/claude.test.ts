@@ -9,15 +9,17 @@ import { buildClaudeArgs, parseClaudeOutput, pickModel, TOOLS_ADMIN, TOOLS_GUEST
 import { killTree, spawnGroup } from "../src/proc";
 
 describe("buildClaudeArgs", () => {
-  test("admin gets write tools + MCP; guest gets read-only + strict MCP", () => {
+  test("admin gets write tools + MCP; guest gets NO tools at all", () => {
     const adm = buildClaudeArgs({ prompt: "p", role: "admin", staticContext: "CTX" });
     const gst = buildClaudeArgs({ prompt: "p", role: "guest", staticContext: "CTX" });
     expect(adm.join(" ")).toContain(TOOLS_ADMIN);
     expect(adm.join(" ")).toContain("--disallowedTools");
-    expect(adm.join(" ")).toContain(DENIED_TOOLS.split(",")[0]);
-    expect(gst.join(" ")).toContain(TOOLS_GUEST);
+    expect(gst.join(" ")).toContain("--tools=");
+    expect(gst.join(" ")).toContain("--disallowedTools=");
+    expect(gst.join(" ")).toContain("Bash"); // …and Bash is on the deny list
     expect(gst.join(" ")).toContain("--strict-mcp-config"); // no MCP servers for guests
-    expect(gst.join(" ")).not.toContain("mcp__");
+    expect(gst.join(" ")).not.toContain("--allowedTools");
+    expect(gst.join(" ")).not.toContain("mcp__github"); // no MCP server allowlisted
   });
 
   test("resume only when a session id is given; effort passes through", () => {

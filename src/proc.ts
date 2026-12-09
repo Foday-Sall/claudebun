@@ -25,11 +25,11 @@ export interface GroupSpawn {
 /** Spawn a command in its own process group so killTree() can reap it fully. */
 export function spawnGroup(
   cmd: string[],
-  opts: { cwd?: string; env?: Record<string, string> } = {},
+  opts: { cwd?: string; env?: Record<string, string>; stdin?: "pipe" | "ignore" } = {},
 ): GroupSpawn {
   const common = {
     cwd: opts.cwd ?? ROOT,
-    stdin: "pipe" as const,
+    stdin: opts.stdin ?? "pipe" as const,
     stdout: "pipe" as const,
     stderr: "pipe" as const,
     env: opts.env,

@@ -1,6 +1,6 @@
 {
   "admins": {
-    "whatsapp": ["<your-number-tail>"],
+    "whatsapp": ["<your-full-number-no-plus>"],
     "telegram": ["<your-telegram-chat-id>"]
   },
   "guests": {

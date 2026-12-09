@@ -43,9 +43,9 @@ files you send it, reads them, and never forgets.
 | 🔪 **Clean kills** | A timed-out turn kills claude AND every process it spawned (setsid process groups) — no orphan `bun`/`curl`/shell leftovers |
 | 📎 **Files** | Send photos/docs/voice from either app — saved, indexed, remembered, and readable by the agent |
 | 🛠 **Self-managing** | Installs its own skills (`/skill install <repo>`), MCP servers (`/mcp add`), updates itself (`/update`), restarts itself (`/restart`) |
-| 🐙 **GitHub tools built in** | `github-pat` MCP server pre-wired (`.mcp.json`) — search code, issues, PRs from chat. Admins only, allowed headless, guests never get MCP |
+| 🐙 **GitHub tools built in** | `github-pat` MCP server pre-wired (`.mcp.json`) — search code, issues, PRs from chat. Admins only, allowed headless; guests get NO tools and a secret-scrubbed environment |
 | 📚 **Knows its own stack** | Full GOWA (WhatsApp bridge) API reference vendored at `docs/gowa-api.md` — the agent reads it before touching the gateway |
-| 🔐 **Access control** | `brain/ACCESS.json` — admins get full tool access, guests get read-only chat. Hot-reloaded, no restart |
+| 🔐 **Access control** | `brain/ACCESS.json` — admins get full tool access, guests get plain chat (no tools, scrubbed env). Hot-reloaded, no restart |
 | 🩺 **Heartbeat** | Cron self-checks (health, WhatsApp link, disk, logs) with alerts pushed to your chats |
 | 🪶 **Zero dependencies** | 100% TypeScript on Bun + Bash. No npm install, no build step, no node_modules — ever |
 
@@ -178,8 +178,9 @@ that matters is **also enforced in code**:
   an update is durably queued; redelivered events are deduped by id.
 - **Context budgets**: brain files over budget are truncated at load; the
   facts snapshot is char-capped — the prompt can never silently grow.
-- **Privacy tiers**: guests get USER.md + STYLE.md + skills, never MEMORY.md
-  or the facts table; recall is per-chat.
+- **Privacy tiers**: guests get no tools at all (no filesystem, no MCP, no
+  shell) and their spawns run with secret-named env vars scrubbed; they never
+  see USER/MEMORY/facts/skills, and recall is per-chat.
 - **Input hardening**: command paths are traversal-safe; FTS queries are
   phrase-quoted so user input is never parsed as FTS5 operators.
 
@@ -250,6 +251,8 @@ Copy `.env.example` → `.env`. The important ones:
 | `COMPACT_AFTER_TURNS` | when to compact sessions (default 30) |
 | `TZ` | timezone for triggers and scheduling |
 | `HEARTBEAT_INTERVAL_MIN` | self-check cadence (cron) |
+| `HEARTBEAT_MODEL` | model for heartbeat ticks (default `haiku`) |
+| `ALLOW_SELF_UPDATE` | `1` enables `/update` from chat (off by default) |
 
 ### GitHub tools (MCP)
 
@@ -276,8 +279,10 @@ must personalize:
 strangers rate-limited) · `mute` (guests silenced, admins always through).
 Change it from chat with `/replymode all` — no restart.
 
-WhatsApp entries match the tail of the number, so any country prefix works.
-Edits apply on the next message — no restart.
+WhatsApp entries are FULL numbers without `+` (e.g. `2203552116`) — the
+same number with a short country-code prefix still matches, but a different
+number that merely shares a suffix never does. Telegram entries are exact
+chat ids. Edits apply on the next message — no restart.
 
 ## Updating
 

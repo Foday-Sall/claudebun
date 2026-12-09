@@ -200,14 +200,17 @@ export function searchMessages(query: string, opts: SearchOptions = {}): SearchH
   // Phrase-quote raw user input so colons/hyphens are never parsed as FTS5
   // column filters; structured queries (recall's "a" OR "b") pass verbatim.
   const phrase = opts.raw ? query : `"${query.replace(/"/g, '""')}"`;
+  // Chat filter goes into SQL so the LIMIT applies to this chat's rows only.
+  const params: string[] = [phrase];
+  let chatClause = "";
+  if (opts.chatId) { chatClause = " AND chat_id = ?"; params.push(opts.chatId); }
   const rows = db().query(`
     SELECT chat_id, ts, channel, sender_id,
            snippet(messages_fts, 4, '»', '«', '…', 14) AS text
-    FROM messages_fts WHERE messages_fts MATCH ?
+    FROM messages_fts WHERE messages_fts MATCH ?${chatClause}
     ORDER BY rank LIMIT 200
-  `).all(phrase) as SearchHit[];
+  `).all(...params) as SearchHit[];
   let out = rows;
-  if (opts.chatId) out = out.filter((r) => r.chat_id === opts.chatId);
   if (opts.before) {
     out = out.filter((r) => {
       const t = Date.parse(r.ts.replace(" ", "T") + "Z");

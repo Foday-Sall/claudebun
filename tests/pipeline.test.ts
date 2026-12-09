@@ -97,7 +97,7 @@ async function waitFor(cond: () => boolean, timeoutMs = 4000): Promise<void> {
 
 beforeEach(() => {
   saveAccess({
-    admins: { whatsapp: ["3552116"], telegram: [TG_ADMIN] },
+    admins: { whatsapp: ["2203552116"], telegram: [TG_ADMIN] },
     guests: { whatsapp: [], telegram: [] },
     settings: { replyMode: "whitelist" },
   });
@@ -156,20 +156,17 @@ describe("webhook routing (injected pipeline)", () => {
     expect(c.calls[0].prompt).toContain("actually do it this way");
   });
 
-  test("reaction event reaches claude; NOREPLY suppresses the send", async () => {
-    const c = makeServer({
-      runImpl: async () => ({ text: "NOREPLY", sessionId: "s" }),
-    });
+  test("reaction event is logged only — no model call, no reply (token saver)", async () => {
+    const c = makeServer();
     await postWa(c.server, {
       event: "message.reaction",
       payload: { id: "wamid.r1", from: WA_ADMIN, from_name: "Foday", reaction: "👍" },
     });
     await c.server.idle();
-    expect(c.calls.length).toBe(1);
-    expect(c.calls[0].prompt).toContain("[event: reaction]");
-    expect(c.sentWA.length).toBe(0); // suppressed
+    expect(c.calls.length).toBe(0); // never reaches claude
+    expect(c.sentWA.length).toBe(0);
     const log = recentMessages(`whatsapp:${WA_ADMIN}`);
-    expect(log.at(-1)!.text).toBe("(NOREPLY)");
+    expect(log.at(-1)!.text).toBe("[reaction] 👍");
   });
 
   test("whatsapp media: download is deferred to the worker and ack is instant", async () => {
@@ -251,13 +248,15 @@ describe("telegram routing", () => {
     expect(c.calls.length).toBe(0);
   });
 
-  test("telegram guest message → claude with guest role (all mode)", async () => {
+  test("telegram guest message → claude with guest role (all mode), no private context, no scheduling", async () => {
     saveAccess({
-      admins: { whatsapp: ["3552116"], telegram: [TG_ADMIN] },
+      admins: { whatsapp: ["2203552116"], telegram: [TG_ADMIN] },
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "all" },
     });
-    const c = makeServer();
+    const c = makeServer({
+      runImpl: async () => ({ text: "sure\nSCHEDULE: +5m :: call mom", sessionId: "s" }),
+    });
     await c.server.handleTelegramUpdate({
       update_id: 1003,
       message: { chat: { id: 700002, type: "private" }, from: { id: 700002, first_name: "Stranger" }, text: "who are you?" },
@@ -266,11 +265,17 @@ describe("telegram routing", () => {
     expect(c.calls.length).toBe(1);
     expect(c.calls[0].role).toBe("guest");
     expect(c.calls[0].prompt).toContain("guest");
+    // guests never see the owner's private context
+    expect(c.calls[0].staticContext).not.toContain("Test memory line");
+    expect(c.calls[0].staticContext).not.toContain("Test owner");
+    // and guests may not schedule triggers
+    expect(pendingTasks("telegram:700002").length).toBe(0);
+    expect(c.sentTG[0]![1]).not.toContain("SCHEDULE:");
   });
 
   test("strangers in all-mode are rate-limited to 8 per hour", async () => {
     saveAccess({
-      admins: { whatsapp: ["3552116"], telegram: [TG_ADMIN] },
+      admins: { whatsapp: ["2203552116"], telegram: [TG_ADMIN] },
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "all" },
     });

@@ -1,0 +1,16 @@
+name: test
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Bundle check (imports resolve, syntax parses)
+        run: bun build src/index.ts --target bun --outfile /tmp/claudebun-check.js
+      - name: Unit tests
+        run: bun test

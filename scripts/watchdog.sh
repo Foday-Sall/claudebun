@@ -7,8 +7,8 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SESSION="claude-chat"
 cd "$ROOT"
-# shellcheck disable=SC1091
-[ -f .env ] && { set -a; . ./.env; set +a; }
+# Read PORT from .env without sourcing it (sourcing would execute its values).
+PORT="$(grep -E '^PORT=' .env 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '\r')"
 PORT="${PORT:-4000}"
 mkdir -p data
 
