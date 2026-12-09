@@ -48,7 +48,7 @@ export async function sendWhatsApp(phone: string, text: string, replyTo?: string
 /** Blue ticks: mark an inbound message as read. */
 export async function markWhatsAppRead(messageId: string, phone: string): Promise<void> {
   const r = await gowa(`/message/${encodeURIComponent(messageId)}/read`, { phone });
-  if (!r.ok) throw new Error(`gowa read ${r.status}`);
+  if (!r.ok) throw new Error(`gowa read ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
 }
 
 /** Show/hide the "typing…" presence once (fire-and-forget, short timeout). */
