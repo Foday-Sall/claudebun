@@ -34,7 +34,9 @@ function collectEnvSecrets(): string[] {
 export function redactSecrets(text: string): string {
   let out = text.replace(TOKEN_RE, "[redacted]");
   for (const v of collectEnvSecrets()) {
-    if (v.length >= 8 && out.includes(v)) out = out.split(v).join("[redacted]");
+    for (const form of [v, Buffer.from(v).toString("base64"), Buffer.from(v).toString("hex")]) {
+      if (out.includes(form)) out = out.split(form).join("[redacted]");
+    }
   }
   return out;
 }

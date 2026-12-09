@@ -6,11 +6,12 @@
  * formatted reply. Blue ticks + typing fire along the way; SCHEDULE markers
  * become timed triggers; long sessions compact themselves into summaries.
  */
+import { timingSafeEqual } from "node:crypto";
 import { cfg, VERSION } from "./config";
 import { handleCommand, sh, type CmdCtx } from "./commands";
 import { runClaude, type ClaudeTurn } from "./claude";
 import {
-  addTask, countPendingTasks, dueTasks, finishTask, getSession,
+  addTask, countPendingTasks, dueTasks, finishTask, getModel, getSession,
   logMessage, recordUpload, recentMessages, recentUploads, setSession, setSummary,
 } from "./db";
 import {
@@ -21,6 +22,21 @@ import { extractSchedules, SCHEDULER_TICK_MS } from "./scheduler";
 import { redactSecrets } from "./guard";
 import { reactTelegram, sendTelegram, telegramTyping, downloadTelegramFile, type TgUpdate } from "./channels/telegram";
 import { markWhatsAppRead, saveWhatsAppMedia, sendWhatsApp, waTyping } from "./channels/whatsapp";
+
+const MAX_BODY = 1_000_000;
+
+/** Constant-time string compare so webhook secrets can't be guessed by timing. */
+function safeEq(a: string, b: string): boolean {
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+async function readJsonCapped(req: Request): Promise<any> {
+  if (Number(req.headers.get("content-length") ?? "0") > MAX_BODY) return null;
+  const text = await req.text();
+  if (text.length > MAX_BODY) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
 
 export interface Deps {
   run: (t: ClaudeTurn) => Promise<{ text: string; sessionId: string | null; error?: string }>;
@@ -131,7 +147,7 @@ export function startServer(deps: Partial<Deps> = {}) {
       // ---- context assembly: summary + recall + uploads + event rules -------
       const systemParts: string[] = [];
       if (session?.summary) {
-        systemParts.push("## Earlier in this conversation (auto-summary — ground truth)\n" + session.summary);
+        systemParts.push("## Earlier in this conversation (auto-summary of older messages; may be stale)\n" + session.summary);
       }
       if (!inb.scheduledPrompt) {
         const recall = recallFor(inb.channel, inb.chatId, inb.text);
@@ -163,6 +179,7 @@ export function startServer(deps: Partial<Deps> = {}) {
       const result = await d.run({
         prompt: buildPrompt(inb),
         role: inb.role,
+        model: getModel(chatKey),
         sessionId: session?.session_id ?? null,
         systemExtra: systemParts.join("\n\n") || undefined,
       });
@@ -176,8 +193,14 @@ export function startServer(deps: Partial<Deps> = {}) {
       const extracted = extractSchedules(
         result.error && !result.text ? "" : result.text,
       );
+      // Only the owner's chat may schedule, and a scheduled run may not reschedule itself.
+      if (inb.role !== "admin" || inb.scheduledPrompt) {
+        extracted.schedules.length = 0;
+        extracted.bad.length = 0;
+      }
+      if (result.error && !result.text) console.error(`[claude ${chatKey}]`, result.error);
       let text = result.error && !result.text
-        ? `error: ${result.error}`
+        ? "Sorry — I couldn't finish that. Please try again."
         : extracted.text || "(no reply)";
       if (extracted.schedules.length || extracted.bad.length) {
         const notes: string[] = [];
@@ -208,9 +231,8 @@ export function startServer(deps: Partial<Deps> = {}) {
         await compactSession(chatKey, inb.role);
       }
     } catch (err) {
-      const msg = `error: ${err instanceof Error ? err.message : String(err)}`;
-      console.error(`[pipeline ${chatKey}]`, msg);
-      try { await send(inb, msg); } catch { /* channel down */ }
+      console.error(`[pipeline ${chatKey}]`, err instanceof Error ? err.message : String(err));
+      try { await send(inb, "Sorry — something went wrong on my side. Please try again."); } catch { /* channel down */ }
     } finally {
       typing?.stop();
       if (inb.channel === "whatsapp") await waTyping(inb.chatId, false);
@@ -252,7 +274,8 @@ export function startServer(deps: Partial<Deps> = {}) {
   }
 
   function buildPrompt(inb: Inbound): string {
-    const lines = [`[${inb.channel} | from ${inb.senderName} | ${inb.role}]`];
+    const who = inb.senderName.replace(/[\r\n\[\]|]/g, " ").slice(0, 64);
+    const lines = [`[${inb.channel} | from ${who} | ${inb.role}]`];
     if (inb.noReply) lines[0] += " (event notification)";
     if (inb.scheduledPrompt) lines[0] += " (scheduled trigger)";
     lines.push(inb.text);
@@ -307,16 +330,10 @@ export function startServer(deps: Partial<Deps> = {}) {
       const gate = admit("whatsapp", String(from ?? ""));
       if (!gate.ok || String(p.chat_id ?? "").endsWith("@g.us")) return "ok";
       const role = gate.role;
+      // Reactions are logged only: no model call, so a reaction costs nothing.
       const emoji = String(p.reaction ?? "");
-      enqueue(`whatsapp:${from}`, () => deliver({
-        channel: "whatsapp", chatId: String(from), senderId: String(from),
-        senderName: String(p.from_name ?? p.sender_display_name ?? String(from).split("@")[0]),
-        role,
-        text: emoji
-          ? `[event: reaction] ${p.from_name ?? "The sender"} reacted ${emoji} to your earlier message.`
-          : "[event: reaction] The sender removed their reaction from your earlier message.",
-        attachments: [], noReply: true,
-      }));
+      logMessage("whatsapp", String(from), String(p.from_name ?? from), role, "in",
+        emoji ? `[reaction] ${emoji}` : "[reaction removed]");
       return "ok";
     }
 
@@ -479,17 +496,14 @@ export function startServer(deps: Partial<Deps> = {}) {
       const url = new URL(req.url);
       try {
         if (req.method === "GET" && url.pathname === "/health") {
-          return Response.json({
-            ok: true, version: VERSION, uptime: Date.now() - d.startedAt,
-            telegram: cfg().telegramToken ? cfg().telegramMode : "unset",
-          });
+          return Response.json({ ok: true });
         }
         if (req.method === "POST" && url.pathname === "/webhook/whatsapp") {
           const token = url.searchParams.get("token") ?? req.headers.get("x-webhook-token") ?? "";
-          if (cfg().webhookToken && token !== cfg().webhookToken) {
+          if (!cfg().webhookToken || !safeEq(token, cfg().webhookToken)) {
             return new Response("forbidden", { status: 401 });
           }
-          const data = await req.json().catch(() => null);
+          const data = await readJsonCapped(req);
           if (!data) return new Response("bad json", { status: 400 });
           // Media download happens before acking (GOWA does not retry).
           const status = await handleWhatsAppEvent(data);
@@ -497,10 +511,10 @@ export function startServer(deps: Partial<Deps> = {}) {
         }
         if (req.method === "POST" && url.pathname === "/webhook/telegram") {
           const secret = req.headers.get("x-telegram-bot-api-secret-token") ?? "";
-          if (cfg().telegramSecret && secret !== cfg().telegramSecret) {
+          if (cfg().telegramMode !== "webhook" || !cfg().telegramSecret || !safeEq(secret, cfg().telegramSecret)) {
             return new Response("forbidden", { status: 401 });
           }
-          const update = await req.json().catch(() => null);
+          const update = await readJsonCapped(req);
           if (!update) return new Response("bad json", { status: 400 });
           track(handleTelegramUpdate(update)); // ack fast; Telegram retries on timeout
           return new Response("ok", { status: 200 });

@@ -72,7 +72,7 @@ export function parseWhen(expr: string, now = Date.now()): When | null {
   const every = s.match(/^every\s+(\d+)\s*(s|m|h|d|w)$/);
   if (every) {
     const ms = Number(every[1]) * UNITS[every[2]]!;
-    if (ms < 30_000) return null; // sub-30s loops are a footgun
+    if (ms < 300_000) return null; // under 5 min burns tokens fast: refuse
     return { at: now + ms, repeatMs: ms, label: `every ${every[1]}${every[2]}` };
   }
   const daily = s.match(/^daily\s+(\d{1,2}):(\d{2})$/);

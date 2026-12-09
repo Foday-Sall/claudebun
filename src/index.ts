@@ -47,6 +47,8 @@ async function main(): Promise<void> {
   console.log(`claude-chat server listening on :${server.port}`);
 
   const c = cfg();
+  if (!c.webhookToken) console.warn("WEBHOOK_TOKEN is not set: WhatsApp webhooks are refused until you set it.");
+  if (c.telegramMode === "webhook" && !c.telegramSecret) console.warn("TELEGRAM_WEBHOOK_SECRET is not set: Telegram webhooks are refused.");
   if (c.telegramToken && c.telegramMode === "poll") {
     await deleteTelegramWebhook();
     const { getMeta, setMeta } = await import("./db");

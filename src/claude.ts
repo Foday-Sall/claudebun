@@ -30,7 +30,9 @@ export interface ClaudeResult {
  */
 export const TOOLS_ADMIN =
   process.env.CLAUDE_ADMIN_TOOLS ?? "Read,Edit,Write,Bash,mcp__github-pat,mcp__github-pat__*";
-export const TOOLS_GUEST = "Read,Glob,Grep";
+/** Guests get no tools at all: the data dir (SQLite, facts) and .env must stay unreadable to them. */
+export const TOOLS_GUEST = "";
+const GUEST_DENY = "Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,mcp__*";
 
 export function buildClaudeArgs(t: ClaudeTurn): string[] {
   const c = cfg();
@@ -40,7 +42,9 @@ export function buildClaudeArgs(t: ClaudeTurn): string[] {
     "--verbose",
     "--model", t.model ?? c.claudeModel,
     "--max-turns", String(c.claudeMaxTurns),
-    "--allowedTools", t.role === "admin" ? TOOLS_ADMIN : TOOLS_GUEST,
+    ...(t.role === "admin"
+      ? ["--allowedTools", TOOLS_ADMIN]
+      : [`--tools=${TOOLS_GUEST}`, `--disallowedTools=${GUEST_DENY}`]),
     "--append-system-prompt", buildContext(t.role) + (t.systemExtra ? `\n\n${t.systemExtra}` : ""),
     ...(t.sessionId ? ["--resume", t.sessionId] : []),
     t.prompt,
@@ -56,10 +60,10 @@ const RESUME_ERRORS = [
 export async function runClaude(t: ClaudeTurn): Promise<ClaudeResult> {
   const c = cfg();
   const args = buildClaudeArgs(t);
-  const first = await spawn(c.claudeBin, args);
+  const first = await spawn(c.claudeBin, args, t.role);
   // A stale/resumed-away session id: retry once with a fresh session.
   if (first.code !== 0 && RESUME_ERRORS.some((e) => first.stderr.includes(e) || first.stdout.includes(e))) {
-    const retry = await spawn(c.claudeBin, buildClaudeArgs({ ...t, sessionId: null }));
+    const retry = await spawn(c.claudeBin, buildClaudeArgs({ ...t, sessionId: null }), t.role);
     return parseClaudeOutput(retry.stdout, retry.code, retry.stderr);
   }
   return parseClaudeOutput(first.stdout, first.code, first.stderr);
@@ -90,7 +94,18 @@ export function parseClaudeOutput(stdout: string, code: number, stderr: string):
   }
 }
 
-function spawn(bin: string, args: string[]) {
+/** Guest turns run without secrets in the environment (defence in depth on top of no tools). */
+const SECRET_ENV_RE = /(token|key|pass|secret|auth|cred|_pat$)/i;
+function scrubbedEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v !== "string") continue;
+    if (/^(ANTHROPIC_|CLAUDE_CODE_)/.test(k) || !SECRET_ENV_RE.test(k)) out[k] = v;
+  }
+  return out;
+}
+
+function spawn(bin: string, args: string[], role: Role) {
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     const c = cfg();
     const proc = Bun.spawn([bin, ...args], {
@@ -98,7 +113,7 @@ function spawn(bin: string, args: string[]) {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, NO_COLOR: "1", TERM: "dumb" },
+      env: { ...(role === "admin" ? process.env : scrubbedEnv()), NO_COLOR: "1", TERM: "dumb" },
     });
     // Drain both pipes concurrently so big outputs never deadlock the pipe.
     const stdout = new Response(proc.stdout).text();

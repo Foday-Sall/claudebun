@@ -12,7 +12,7 @@ export const ROOT = resolve(dirname(dirname(import.meta.path)));
 try {
   if (existsSync(join(ROOT, ".env"))) {
     for (const line of readFileSync(join(ROOT, ".env"), "utf8").split("\n")) {
-      const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
+      const m = line.replace(/\r$/, "").match(/^([A-Z0-9_]+)=(.*)$/);
       if (m && process.env[m[1]] === undefined) {
         process.env[m[1]] = m[2].replace(/^"(.*)"$/, "$1");
       }

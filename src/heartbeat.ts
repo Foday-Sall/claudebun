@@ -12,6 +12,7 @@ import { sendWhatsApp } from "./channels/whatsapp";
 
 export async function runHeartbeat(): Promise<string> {
   const brain = loadBrain();
+  if (!brain.heartbeat.trim()) return ""; // nothing to check: no model call
   const prompt = [
     "This is a scheduled heartbeat tick. Run the checks in brain/HEARTBEAT.md now,",
     "using your tools (Bash curl etc.). Then reply with EXACTLY one line, either:",
@@ -22,7 +23,7 @@ export async function runHeartbeat(): Promise<string> {
     brain.heartbeat || "(brain/HEARTBEAT.md is empty — nothing to check)",
   ].join("\n");
 
-  const result = await runClaude({ prompt, role: "admin" });
+  const result = await runClaude({ prompt, role: "admin", model: process.env.HEARTBEAT_MODEL ?? "haiku" });
   const line = redactSecrets(
     result.text.split("\n").find((l) => /^(OK|ALERT)\b/i.test(l.trim())) ?? result.text.trim(),
   );

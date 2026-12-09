@@ -68,8 +68,13 @@ export function classifySender(channel: "whatsapp" | "telegram", senderId: strin
   const access = loadAccess();
   if (channel === "whatsapp") {
     const local = senderId.split("@")[0];
+    // Exact number, or the same number with a short country-code prefix. A bare
+    // suffix match would let a short entry admit any number that ends with it.
     const tailMatch = (list: string[]) =>
-      list.some((e) => e.length >= 5 && local.endsWith(e.replace(/@\S+$/, "")));
+      list.some((raw) => {
+        const e = raw.replace(/@\S+$/, "");
+        return e.length >= 8 && (local === e || (local.endsWith(e) && local.length - e.length <= 3));
+      });
     if (tailMatch(access.admins.whatsapp)) return "admin";
     if (tailMatch(access.guests.whatsapp)) return "guest";
     return null;
@@ -115,6 +120,9 @@ const rateBuckets = new Map<string, number[]>();
  * Admins and listed guests are never limited. O(window) per check, bounded memory.
  */
 export function rateLimitStranger(senderId: string, now = Date.now()): boolean {
+  if (rateBuckets.size > 5000) {
+    for (const [k, v] of rateBuckets) if (!v.some((t) => now - t < STRANGER_WINDOW_MS)) rateBuckets.delete(k);
+  }
   const bucket = rateBuckets.get(senderId)?.filter((t) => now - t < STRANGER_WINDOW_MS) ?? [];
   if (bucket.length >= STRANGER_MAX) {
     rateBuckets.set(senderId, bucket);
@@ -314,9 +322,9 @@ export function buildContext(role: Role): string {
     "You are claude-chat, a personal AI agent bridged to WhatsApp and Telegram. " +
       "Your reply text is delivered straight to the sender's phone chat.",
     "",
-    "## User preferences",
-    brain.user || "(brain/USER.md is empty)",
   ];
+  // Owner's personal preferences are for admins only; guests get no personal context.
+  if (role === "admin") parts.push("", "## User preferences", brain.user || "(brain/USER.md is empty)");
   if (brain.style) {
     parts.push("", "## Owner's style rules (follow these exactly — set by the owner)",
       brain.style);
@@ -330,7 +338,7 @@ export function buildContext(role: Role): string {
         facts);
     }
   }
-  if (skills.length) {
+  if (skills.length && role === "admin") {
     parts.push("", "## Skills",
       "Skill playbooks available — before starting a task, check this list; " +
         "if one matches, Read skills/<name>.md and follow it:",
