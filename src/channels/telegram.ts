@@ -92,6 +92,12 @@ export async function deleteTelegramWebhook(): Promise<void> {
   await tg("deleteWebhook", {}, 10000).catch(() => {});
 }
 
+/** Options for startTelegramPolling (the conflict backoff is injectable for tests). */
+export interface PollingOpts {
+  /** Wait after a "terminated by other getUpdates request" 409 before retrying (default 30s). */
+  conflictBackoffMs?: number;
+}
+
 /**
  * Long-poll getUpdates. Each update is dispatched via onUpdate and the offset
  * commits only AFTER onUpdate resolves — with the durable queue that happens
@@ -105,7 +111,10 @@ export async function startTelegramPolling(
   getOffset: () => number,
   setOffset: (n: number) => void,
   signal?: AbortSignal,
+  opts?: PollingOpts,
 ): Promise<void> {
+  const conflictBackoffMs = opts?.conflictBackoffMs ?? 30_000;
+  let conflictLogged = false; // log the conflict once per streak, not every retry
   while (!signal?.aborted) {
     try {
       const updates: TgUpdate[] = await tg("getUpdates", {
@@ -113,16 +122,32 @@ export async function startTelegramPolling(
         timeout: 25,
         allowed_updates: ["message", "edited_message"],
       }, 35000) ?? [];
+      conflictLogged = false;
       for (const u of updates) {
         await onUpdate(u);
         setOffset(u.update_id + 1);
       }
     } catch (err) {
-      if (String(err).includes("409")) {
-        // A leftover webhook from an earlier setup is stealing updates.
+      const msg = String(err);
+      if (msg.includes("webhook is active")) {
+        // 409 "can't use getUpdates while webhook is active": a stale webhook
+        // from an earlier setup is stealing updates — clear it and resume.
         await deleteTelegramWebhook();
+        console.error("[telegram polling] stale webhook detected — deleted it, resuming polling");
+      } else if (msg.includes("409")) {
+        // "terminated by other getUpdates request": a second getUpdates
+        // consumer is long-polling the same token (an orphan on this box or a
+        // second host). deleteWebhook cannot fix that — back off past the
+        // other poller's 25s hold instead of hammering the API every 3s.
+        if (!conflictLogged) {
+          console.error(`[telegram polling] 409: another getUpdates consumer holds this token — backing off ${Math.round(conflictBackoffMs / 1000)}s until it releases it`);
+          conflictLogged = true;
+        }
+        await new Promise((r) => setTimeout(r, conflictBackoffMs));
+        continue;
+      } else {
+        console.error("[telegram polling]", msg.slice(0, 200));
       }
-      console.error("[telegram polling]", String(err).slice(0, 200));
       await new Promise((r) => setTimeout(r, 3000));
     }
   }

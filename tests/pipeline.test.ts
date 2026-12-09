@@ -460,6 +460,45 @@ describe("durable queue", () => {
     global.fetch = realFetch;
     process.env.TELEGRAM_BOT_TOKEN = realToken;
   });
+
+  test("telegram 409 conflict: backs off without deleteWebhook spam, then recovers", async () => {
+    const realFetch = global.fetch;
+    const realToken = process.env.TELEGRAM_BOT_TOKEN;
+    process.env.TELEGRAM_BOT_TOKEN = "123:TEST";
+    let polls = 0;
+    let deleteWebhookCalls = 0;
+    global.fetch = (async (url: string | URL) => {
+      await sleep(10); // yield between polls — an immediate-resolve mock starves timers
+      const u = String(url);
+      if (u.includes("/deleteWebhook")) { deleteWebhookCalls++; return new Response(JSON.stringify({ ok: true, result: true })); }
+      if (u.includes("/getUpdates")) {
+        polls++;
+        if (polls <= 2) {
+          return new Response(JSON.stringify({
+            ok: false,
+            error_code: 409,
+            description: "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running",
+          }), { status: 409 });
+        }
+        return new Response(JSON.stringify({ ok: true, result: [] }));
+      }
+      return new Response(JSON.stringify({ ok: true, result: {} }));
+    }) as any;
+
+    const { startTelegramPolling } = await import("../src/channels/telegram");
+    const ctrl = new AbortController();
+    const polling = startTelegramPolling(async () => {}, () => 0, () => {}, ctrl.signal, { conflictBackoffMs: 20 });
+
+    await waitFor(() => polls >= 3); // two conflicts, then a clean long-poll again
+    const deletesDuringConflict = deleteWebhookCalls;
+    ctrl.abort();
+    await polling;
+    global.fetch = realFetch;
+    process.env.TELEGRAM_BOT_TOKEN = realToken;
+
+    expect(polls).toBeGreaterThanOrEqual(3);
+    expect(deletesDuringConflict).toBe(0); // a getUpdates conflict is NOT a webhook problem
+  });
 });
 
 describe("compaction", () => {
