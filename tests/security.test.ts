@@ -234,7 +234,7 @@ describe("symlink-safe path containment", () => {
 // ---------------------------------------------------- fail-closed allowlist --
 describe("fail-closed admin allowlist", () => {
   afterEach(() => saveAccess({
-    admins: { whatsapp: ["2203552116"], telegram: ["8951871808"] },
+    admins: { whatsapp: ["1000000001"], telegram: ["7000000001"] },
     guests: { whatsapp: [], telegram: [] },
     settings: { replyMode: "whitelist" },
   }));
@@ -246,11 +246,11 @@ describe("fail-closed admin allowlist", () => {
       settings: { replyMode: "all" },
     });
     expect(admitSender("whatsapp", "1112223333@s.whatsapp.net").allowed).toBe(false);
-    expect(admitSender("telegram", "8951871808").allowed).toBe(false);
+    expect(admitSender("telegram", "7000000001").allowed).toBe(false);
   });
 
   test("with admins configured, normal rules apply", () => {
-    expect(admitSender("whatsapp", "2203552116@s.whatsapp.net").allowed).toBe(true);
+    expect(admitSender("whatsapp", "1000000001@s.whatsapp.net").allowed).toBe(true);
     expect(admitSender("whatsapp", "9998887777@s.whatsapp.net").allowed).toBe(false); // whitelist mode
   });
 });

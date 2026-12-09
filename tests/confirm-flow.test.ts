@@ -16,14 +16,14 @@ import { handleCommand, type CmdCtx } from "../src/commands";
 import { getLevel, setLevel } from "../src/security";
 import { pendingForChat, __resetForTests } from "../src/confirm";
 
-const WA_ADMIN = "2203552116@s.whatsapp.net";
+const WA_ADMIN = "1000000001@s.whatsapp.net";
 const CHAT_KEY = `whatsapp:${WA_ADMIN}`; // exactly what envFor() passes to the hook
 
 const servers: ServerHandle[] = [];
 beforeEach(() => {
   __resetForTests(); // module-global confirm state must not leak between tests
   saveAccess({
-    admins: { whatsapp: ["2203552116"], telegram: ["8951871808"] },
+    admins: { whatsapp: ["1000000001"], telegram: ["7000000001"] },
     guests: { whatsapp: [], telegram: [] },
     settings: { replyMode: "whitelist" },
   });
@@ -62,7 +62,7 @@ async function postWa(server: ServerHandle, payload: unknown) {
 
 const waMsg = (body: string) => ({
   event: "message",
-  payload: { id: "wamid." + Math.random().toString(36).slice(2), from: WA_ADMIN, from_name: "Foday", body },
+  payload: { id: "wamid." + Math.random().toString(36).slice(2), from: WA_ADMIN, from_name: "Alex", body },
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -186,7 +186,7 @@ describe("chat approval flow (yes / no)", () => {
 
 describe("/mode command", () => {
   const ctx = (role: "admin" | "guest"): CmdCtx => ({
-    channel: "whatsapp", chatKey: "whatsapp:2203552116", senderName: "Foday", role, startedAt: Date.now(),
+    channel: "whatsapp", chatKey: "whatsapp:1000000001", senderName: "Alex", role, startedAt: Date.now(),
   });
 
   test("shows the current level and options", async () => {

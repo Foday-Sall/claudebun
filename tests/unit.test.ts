@@ -135,25 +135,25 @@ describe("memory context", () => {
 describe("admission", () => {
   test("whatsapp full-number matching, modes, and stranger limiter", () => {
     // exact full number (entries must be ≥8 digits — short suffixes no longer match)
-    expect(classifySender("whatsapp", "2203552116@s.whatsapp.net")).toBe("admin");
+    expect(classifySender("whatsapp", "1000000001@s.whatsapp.net")).toBe("admin");
     saveAccess({
-      admins: { whatsapp: ["2203552116"], telegram: [] },
+      admins: { whatsapp: ["1000000001"], telegram: [] },
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "all" },
     });
     // same number with a short country prefix is still the same person
-    expect(classifySender("whatsapp", "02203552116@s.whatsapp.net")).toBe("admin");
+    expect(classifySender("whatsapp", "01000000001@s.whatsapp.net")).toBe("admin");
     // a number sharing the suffix but with a 4+ digit prefix is a DIFFERENT number
-    expect(classifySender("whatsapp", "99992203552116@s.whatsapp.net")).toBeNull();
+    expect(classifySender("whatsapp", "99991000000001@s.whatsapp.net")).toBeNull();
     expect(admitSender("whatsapp", "1112223333@s.whatsapp.net").allowed).toBe(true);
     expect(admitSender("whatsapp", "1112223333@s.whatsapp.net").role).toBe("guest");
     saveAccess({
-      admins: { whatsapp: ["2203552116"], telegram: [] },
+      admins: { whatsapp: ["1000000001"], telegram: [] },
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "mute" },
     });
     expect(admitSender("whatsapp", "1112223333@s.whatsapp.net").allowed).toBe(false);
-    expect(admitSender("whatsapp", "2203552116@s.whatsapp.net").allowed).toBe(true); // never locked out
+    expect(admitSender("whatsapp", "1000000001@s.whatsapp.net").allowed).toBe(true); // never locked out
     // limiter: 8 per hour per stranger
     const sid = "unit:stranger:" + Date.now();
     for (let i = 0; i < 8; i++) expect(rateLimitStranger(sid)).toBe(true);

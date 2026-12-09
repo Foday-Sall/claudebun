@@ -310,7 +310,7 @@ must personalize:
 strangers rate-limited) · `mute` (guests silenced, admins always through).
 Change it from chat with `/replymode all` — no restart.
 
-WhatsApp entries are FULL numbers without `+` (e.g. `2203552116`) — the
+WhatsApp entries are FULL numbers without `+` (e.g. `1000000001`) — the
 same number with a short country-code prefix still matches, but a different
 number that merely shares a suffix never does. Telegram entries are exact
 chat ids. Edits apply on the next message — no restart.

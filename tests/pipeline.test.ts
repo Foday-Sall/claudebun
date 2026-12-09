@@ -13,8 +13,8 @@ import {
 } from "../src/db";
 import { saveAccess } from "../src/memory";
 
-const WA_ADMIN = "2203552116@s.whatsapp.net";
-const TG_ADMIN = "8951871808";
+const WA_ADMIN = "1000000001@s.whatsapp.net";
+const TG_ADMIN = "7000000001";
 
 interface Ctx {
   server: ServerHandle;
@@ -75,13 +75,13 @@ async function postWa(server: ServerHandle, payload: unknown, token = "test-hook
 }
 
 function waMessage(over: Record<string, unknown> = {}) {
-  return { event: "message", payload: { id: "wamid." + Math.random().toString(36).slice(2), from: WA_ADMIN, from_name: "Foday", body: "hello agent", ...over } };
+  return { event: "message", payload: { id: "wamid." + Math.random().toString(36).slice(2), from: WA_ADMIN, from_name: "Alex", body: "hello agent", ...over } };
 }
 
 function tgUpdate(updateId: number, over: Record<string, unknown> = {}) {
   return {
     update_id: updateId,
-    message: { message_id: updateId, chat: { id: Number(TG_ADMIN), type: "private" }, from: { id: Number(TG_ADMIN), first_name: "Foday" }, text: "hello agent", ...over },
+    message: { message_id: updateId, chat: { id: Number(TG_ADMIN), type: "private" }, from: { id: Number(TG_ADMIN), first_name: "Alex" }, text: "hello agent", ...over },
   };
 }
 
@@ -97,7 +97,7 @@ async function waitFor(cond: () => boolean, timeoutMs = 4000): Promise<void> {
 
 beforeEach(() => {
   saveAccess({
-    admins: { whatsapp: ["2203552116"], telegram: [TG_ADMIN] },
+    admins: { whatsapp: ["1000000001"], telegram: [TG_ADMIN] },
     guests: { whatsapp: [], telegram: [] },
     settings: { replyMode: "whitelist" },
   });
@@ -118,7 +118,7 @@ describe("webhook routing (injected pipeline)", () => {
     expect(c.calls[0].role).toBe("admin");
     // Sender names are wrapped as untrusted data (prompt-injection defense)
     expect(c.calls[0].prompt).toContain("from <untrusted-sender-name-");
-    expect(c.calls[0].prompt).toContain("Foday");
+    expect(c.calls[0].prompt).toContain("Alex");
     expect(c.calls[0].prompt).toContain("| admin]");
     // …and so is the message body
     expect(c.calls[0].prompt).toContain("hello agent");
@@ -153,7 +153,7 @@ describe("webhook routing (injected pipeline)", () => {
     const c = makeServer();
     await postWa(c.server, {
       event: "message.edited",
-      payload: { id: "wamid.edit1", from: WA_ADMIN, from_name: "Foday", body: "actually do it this way" },
+      payload: { id: "wamid.edit1", from: WA_ADMIN, from_name: "Alex", body: "actually do it this way" },
     });
     await c.server.idle();
     expect(c.calls.length).toBe(1);
@@ -165,7 +165,7 @@ describe("webhook routing (injected pipeline)", () => {
     const c = makeServer();
     await postWa(c.server, {
       event: "message.reaction",
-      payload: { id: "wamid.r1", from: WA_ADMIN, from_name: "Foday", reaction: "👍" },
+      payload: { id: "wamid.r1", from: WA_ADMIN, from_name: "Alex", reaction: "👍" },
     });
     await c.server.idle();
     expect(c.calls.length).toBe(0); // never reaches claude
@@ -255,7 +255,7 @@ describe("telegram routing", () => {
 
   test("telegram guest message → claude with guest role (all mode), no private context, no scheduling", async () => {
     saveAccess({
-      admins: { whatsapp: ["2203552116"], telegram: [TG_ADMIN] },
+      admins: { whatsapp: ["1000000001"], telegram: [TG_ADMIN] },
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "all" },
     });
@@ -280,7 +280,7 @@ describe("telegram routing", () => {
 
   test("strangers in all-mode are rate-limited to 8 per hour", async () => {
     saveAccess({
-      admins: { whatsapp: ["2203552116"], telegram: [TG_ADMIN] },
+      admins: { whatsapp: ["1000000001"], telegram: [TG_ADMIN] },
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "all" },
     });

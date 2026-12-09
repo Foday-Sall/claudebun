@@ -16,7 +16,7 @@ mkdirSync(join(brain, "contacts"), { recursive: true });
 process.env.BRAIN_DIR = brain;
 
 /** Shared test identities (kept in sync with the ACCESS.json below). */
-export const TG_ADMIN_ID = "8951871808";
+export const TG_ADMIN_ID = "7000000001";
 
 const skills = join(root, "skills");
 mkdirSync(skills, { recursive: true });
@@ -41,7 +41,7 @@ process.env.TZ = "UTC";
 process.env.GOWA_URL = "http://127.0.0.1:1"; // closed port: fire-and-forget calls fail instantly
 
 writeFileSync(join(brain, "ACCESS.json"), JSON.stringify({
-  admins: { whatsapp: ["2203552116"], telegram: [TG_ADMIN_ID] },
+  admins: { whatsapp: ["1000000001"], telegram: [TG_ADMIN_ID] },
   guests: { whatsapp: [], telegram: [] },
   settings: { replyMode: "whitelist" },
 }, null, 2));
