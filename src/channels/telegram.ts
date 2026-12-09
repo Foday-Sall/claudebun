@@ -125,7 +125,11 @@ export async function startTelegramPolling(
       }, 35000) ?? [];
       conflictLogged = false;
       for (const u of updates) {
-        await onUpdate(u);
+        try {
+          await onUpdate(u);
+        } catch (err) {
+          console.error(`[telegram polling] update ${u.update_id} failed, skipping:`, String(err).slice(0, 200));
+        }
         setOffset(u.update_id + 1);
       }
     } catch (err) {
