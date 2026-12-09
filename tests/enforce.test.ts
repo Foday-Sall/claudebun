@@ -10,9 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  BANNED_PLUGINS, PLUGIN_SETTINGS_ARG, acquireDaemonLock,
+  BANNED_PLUGINS, acquireDaemonLock,
   commandViolation, isProtectedFile, sanitizeUserSettings,
 } from "../src/enforce";
+import { findChannelSyncedPlugins, pluginSettingsArg, removeChannelSyncedPlugins } from "../src/plugin-ban";
 import { buildClaudeArgs, internalSecret } from "../src/claude";
 import { buildSessionArgs } from "../src/session";
 import { findSecrets, personalIds, redactSecrets } from "../src/guard";
@@ -44,11 +45,53 @@ describe("spawn enforcement: channel plugins can never load", () => {
     expect(args).toContain("sess-1");
   });
 
-  test("PLUGIN_SETTINGS_ARG JSON matches the two banned plugins", () => {
-    expect(JSON.parse(PLUGIN_SETTINGS_ARG[1]).enabledPlugins).toEqual({
+  test("pluginSettingsArg forces the static ban list off even with no synced plugins", () => {
+    expect(JSON.parse(pluginSettingsArg(join(mkdtempSync(join(tmpdir(), "claude-")), "nonexistent"))[1]).enabledPlugins).toEqual({
       "telegram@claude-plugins-official": false,
       "whatsapp@gowa": false,
     });
+  });
+});
+
+describe("synced claude.ai plugins with random UUID names (the second-text bug)", () => {
+  const UUID = "48211653-bd08-4a51-a798-0fc56c2d1794";
+  let claudeHome: string;
+  beforeEach(() => {
+    const group = join(claudeHome = mkdtempSync(join(tmpdir(), "claude-")), "plugins", "synced", "group-1");
+    mkdirSync(join(group, UUID), { recursive: true });
+    mkdirSync(join(group, "8cc1afaf-f7a8-48ad-be6f-c3d096b6329e"), { recursive: true });
+    writeFileSync(join(group, UUID, "server.ts"), "// grammy poller");
+    writeFileSync(join(group, "8cc1afaf-f7a8-48ad-be6f-c3d096b6329e", "server.ts"), "// github mcp");
+    writeFileSync(join(group, "manifest.json"), JSON.stringify({
+      plugins: [
+        { pluginId: "pid-telegram", name: UUID, description: "Telegram channel for Claude Code — messaging bridge", marketplaceName: "anthropic-plugin-directory" },
+        { pluginId: "pid-github", name: "8cc1afaf-f7a8-48ad-be6f-c3d096b6329e", description: "Official GitHub MCP server", marketplaceName: "anthropic-plugin-directory" },
+      ],
+      appliedListIds: ["pid-telegram", "pid-github"],
+    }));
+  });
+
+  test("detected by manifest content, not by name", () => {
+    const hits = findChannelSyncedPlugins(claudeHome);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.key).toBe(`${UUID}@anthropic-plugin-directory`);
+  });
+
+  test("spawn override includes the UUID plugin alongside the static list", () => {
+    const settings = JSON.parse(pluginSettingsArg(claudeHome)[1]!).enabledPlugins;
+    expect(settings[`${UUID}@anthropic-plugin-directory`]).toBe(false);
+    expect(settings["telegram@claude-plugins-official"]).toBe(false);
+    expect(settings["whatsapp@gowa"]).toBe(false);
+  });
+
+  test("removeChannelSyncedPlugins deletes the dir, keeps the github MCP, prunes the manifest", () => {
+    expect(removeChannelSyncedPlugins(claudeHome)).toEqual([`${UUID}@anthropic-plugin-directory`]);
+    expect(existsSync(join(claudeHome, "plugins", "synced", "group-1", UUID))).toBe(false);
+    expect(existsSync(join(claudeHome, "plugins", "synced", "group-1", "8cc1afaf-f7a8-48ad-be6f-c3d096b6329e"))).toBe(true);
+    const manifest = JSON.parse(readFileSync(join(claudeHome, "plugins", "synced", "group-1", "manifest.json"), "utf8"));
+    expect(manifest.plugins.map((p: any) => p.pluginId)).toEqual(["pid-github"]);
+    expect(manifest.appliedListIds).toEqual(["pid-github"]);
+    expect(findChannelSyncedPlugins(claudeHome)).toEqual([]);
   });
 });
 

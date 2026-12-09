@@ -7,6 +7,7 @@
 import { cfg } from "./config";
 import { runClaude } from "./claude";
 import { acquireDaemonLock, sanitizeUserSettings } from "./enforce";
+import { removeChannelSyncedPlugins } from "./plugin-ban";
 import { sessions } from "./session";
 import { closeDb, getSession, setSession } from "./db";
 import { startServer } from "./server";
@@ -73,6 +74,11 @@ async function main(): Promise<void> {
   // second layer, this is the first.
   for (const name of sanitizeUserSettings(join(homedir(), ".claude", "settings.json"))) {
     console.warn(`[security] disabled banned channel plugin in ~/.claude/settings.json: ${name}`);
+  }
+  // claude.ai-account plugins sync in with random UUID names — detect them by
+  // manifest content and delete the directories outright. Missing dir = cannot load.
+  for (const key of removeChannelSyncedPlugins()) {
+    console.warn(`[security] removed channel-capable synced plugin: ${key}`);
   }
 
   // One daemon per box: two servers = two pollers = 409 war + double replies.

@@ -20,7 +20,7 @@
  */
 import { cfg } from "./config";
 import { buildStaticContext, type Role } from "./memory";
-import { PLUGIN_SETTINGS_ARG } from "./enforce";
+import { pluginSettingsArg } from "./plugin-ban";
 import { killTree, spawnGroup, type GroupSpawn } from "./proc";
 import {
   DENIED_TOOLS, envFor, toolArgs, type ClaudeResult, type ClaudeTurn,
@@ -127,7 +127,7 @@ export function buildSessionArgs(
     "--max-turns", String(c.claudeMaxTurns),
     ...toolArgs(t.role),
     "--disallowedTools", DENIED_TOOLS,
-    ...PLUGIN_SETTINGS_ARG, // channel plugins can never load, whatever the settings files say
+    ...pluginSettingsArg(), // channel plugins can never load, whatever the settings files say
     ...(t.effort ? ["--effort", t.effort] : []),
     ...(t.role === "guest" ? ["--strict-mcp-config"] : []),
     ...(resumeId ? ["--resume", resumeId] : ["--session-id", sessionId]),

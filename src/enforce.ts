@@ -19,16 +19,10 @@ import { isAbsolute, join, normalize, sep } from "node:path";
 export const BANNED_PLUGINS = ["telegram@claude-plugins-official", "whatsapp@gowa"] as const;
 
 /**
- * CLI override passed on EVERY `claude` spawn. Beats every settings file
- * (project, user, enterprise) for this invocation, so even a user-scope
- * `enabledPlugins: true` can never start a second poller.
+ * CLI override for every `claude` spawn now lives in plugin-ban.ts
+ * (pluginSettingsArg) — it combines this static list with whatever
+ * channel-capable plugins are found on disk, all forced off.
  */
-export const PLUGIN_SETTINGS_ARG = [
-  "--settings",
-  JSON.stringify({
-    enabledPlugins: Object.fromEntries(BANNED_PLUGINS.map((p) => [p, false])),
-  }),
-] as const;
 
 /**
  * Remove banned plugins from a settings file (the user scope at

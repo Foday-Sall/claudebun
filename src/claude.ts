@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { cfg } from "./config";
 import { buildStaticContext, type Role } from "./memory";
 import { securityArgs } from "./security";
-import { PLUGIN_SETTINGS_ARG } from "./enforce";
+import { pluginSettingsArg } from "./plugin-ban";
 import { killTree, spawnGroup } from "./proc";
 
 export interface ClaudeTurn {
@@ -67,7 +67,7 @@ export function buildClaudeArgs(t: ClaudeTurn): string[] {
     "--max-turns", String(c.claudeMaxTurns),
     ...toolArgs(t.role),
     "--disallowedTools", DENIED_TOOLS,
-    ...PLUGIN_SETTINGS_ARG, // channel plugins can never load, whatever the settings files say
+    ...pluginSettingsArg(), // channel plugins can never load, whatever the settings files say
     ...(t.effort ? ["--effort", t.effort] : []),
     ...(t.role === "guest" ? ["--strict-mcp-config"] : []),
     "--append-system-prompt", t.staticContext ?? buildStaticContext(t.role),
