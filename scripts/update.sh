@@ -25,4 +25,7 @@ mkdir -p data
   fi
   tmux kill-session -t claude-chat 2>/dev/null || true
   pkill -f "bun run src/index.ts" 2>/dev/null || true
+  # Orphaned claude sessions from a hard kill (graceful SIGHUP handles the rest).
+  sleep 1
+  pkill -f -- "--input-format stream-json" 2>/dev/null || true
 } >> data/update.log 2>&1

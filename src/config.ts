@@ -37,6 +37,17 @@ export interface Config {
   claudeModel: string;
   claudeTimeoutMs: number;
   claudeMaxTurns: number;
+  /** fast model for clear chit-chat (routing) */
+  chatModel: string;
+  /** concurrent persistent sessions (LRU-evicted above this) */
+  sessionMax: number;
+  /** reap a session after this much idle */
+  sessionIdleMs: number;
+  /** send an "on it…" ack when a turn takes longer than this */
+  ackDelayMs: number;
+  /** min gap between progress notes */
+  progressEveryMs: number;
+  progressEnabled: boolean;
   dataDir: string;
   uploadsDir: string;
   brainDir: string;
@@ -71,6 +82,12 @@ export function cfg(): Config {
     claudeModel: env.CLAUDE_MODEL ?? "sonnet",
     claudeTimeoutMs: parseInt(env.CLAUDE_TIMEOUT_MS ?? "600000", 10) || 600000,
     claudeMaxTurns: parseInt(env.CLAUDE_MAX_TURNS ?? "40", 10) || 40,
+    chatModel: env.CHAT_MODEL ?? "haiku",
+    sessionMax: Math.max(1, parseInt(env.SESSION_MAX ?? "6", 10) || 6),
+    sessionIdleMs: Math.max(60_000, parseInt(env.SESSION_IDLE_MS ?? "1800000", 10) || 1_800_000),
+    ackDelayMs: Math.max(0, parseInt(env.ACK_DELAY_MS ?? "15000", 10) || 15_000),
+    progressEveryMs: parseInt(env.PROGRESS_EVERY_MS ?? "60000", 10) || 60_000,
+    progressEnabled: env.PROGRESS !== "off",
     dataDir: p(ROOT, env.DATA_DIR, "data"),
     uploadsDir: p(ROOT, env.UPLOADS_DIR, "uploads"),
     brainDir: p(ROOT, env.BRAIN_DIR, "brain"),
@@ -79,4 +96,4 @@ export function cfg(): Config {
   };
 }
 
-export const VERSION = "1.3.0";
+export const VERSION = "1.4.0";

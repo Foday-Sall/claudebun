@@ -302,78 +302,50 @@ export function readSkill(name: string): string | null {
   catch { return null; }
 }
 
+/** Tiny FNV-1a for change detection (not crypto — just cache busting). */
+export function fnv1a(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
+
 /**
- * Build the --append-system-prompt context for one turn.
+ * The static brain context for a turn — ONLY the live data (preferences,
+ * style, memory, facts, skills). Rules of behavior (channel etiquette,
+ * scheduling protocol, recall commands, memory policy) live in CLAUDE.md,
+ * which the CLI auto-loads from the working directory — repeating them here
+ * used to double-pay a few thousand tokens on every single message.
+ *
  * Guests receive user preferences + style + skills but NOT the private
  * MEMORY.md or the facts table (they may hold system state and credentials).
+ *
+ * Persistent sessions bake this in at spawn (src/session.ts); when it changes
+ * (hash mismatch) the pipeline injects a fresh copy with the next message.
  */
-export function buildContext(role: Role): string {
+export function buildStaticContext(role: Role): string {
   const brain = loadBrain();
   const skills = listSkills();
-  const parts: string[] = [
-    "You are claude-chat, a personal AI agent bridged to WhatsApp and Telegram. " +
-      "Your reply text is delivered straight to the sender's phone chat.",
-    "",
-    "## User preferences",
-    brain.user || "(brain/USER.md is empty)",
-  ];
-  if (brain.style) {
-    parts.push("", "## Owner's style rules (follow these exactly — set by the owner)",
-      brain.style);
-  }
+  const parts: string[] = [];
+  if (brain.user) parts.push("## User preferences", brain.user);
+  if (brain.style) parts.push("## Owner's style rules (set by the owner — follow exactly)", brain.style);
   if (role === "admin") {
-    parts.push("", "## Memory (project & system state)",
-      brain.memory || "(brain/MEMORY.md is empty)");
+    if (brain.memory) parts.push("## Memory (project & system state)", brain.memory);
     const facts = factsSnapshot();
-    if (facts) {
-      parts.push("", "## Facts (exact durable details, newest first — ground truth)",
-        facts);
-    }
+    if (facts) parts.push("## Facts (exact durable details, newest first — ground truth)", facts);
   }
   if (skills.length) {
-    parts.push("", "## Skills",
-      "Skill playbooks available — before starting a task, check this list; " +
-        "if one matches, Read skills/<name>.md and follow it:",
-      skills.map((s) => `- ${s}`).join("\n"));
-    parts.push("",
-      "If a task needs a tool/integration that is not installed, find the official " +
-        "Claude plugin / MCP server / CLI (`claude plugin list`, `claude mcp list` to check), " +
-        "install it (`claude plugin install …` / `claude mcp add …`), save a short guide as " +
-        "skills/<name>.md, then do the task. Only ask the user when credentials are strictly required.");
+    parts.push(
+      "## Skills",
+      "If a task matches a playbook, Read skills/<name>.md and follow it:",
+      skills.map((s) => `- ${s}`).join("\n"),
+    );
   }
   if (brain.warnings.length) {
-    parts.push("", "## Brain warnings (mention to admins when relevant)",
+    parts.push("## Brain warnings (mention to admins when relevant)",
       brain.warnings.map((w) => `- ${w}`).join("\n"));
   }
-  parts.push("",
-    "## Style",
-    "- Phone chat: 1-3 short sentences by default. Expand only when asked or the task needs it. " +
-      "Minimal headers, bullets over walls of text. Your markdown is converted to the channel's formatting automatically.",
-    "- The conversation session is resumed between messages — you have continuity. " +
-      "If it was compacted, an auto-summary of the earlier part is provided — treat it as ground truth.",
-    "- 'Memory flash' lines near your prompt are older retrieved messages, not the live conversation.",
-    "- When the admin asks to allow a new number/ID, change reply mode, change heartbeat tasks, or add a skill: " +
-      "edit brain/ACCESS.json (or run /replymode), brain/HEARTBEAT.md or skills/*.md directly. Changes hot-reload; no restart needed.");
-  parts.push("",
-    "## Scheduling (triggers)",
-    "If the user asks to do something later — 'in 5 minutes deploy it', 'at 15:30 check', 'every hour ping' — " +
-      "append this line at the end of your reply:",
-    "  SCHEDULE: <when> :: <what to do>",
-    `  <when> = +30s | +5m | +2h | +1d | HH:MM | tomorrow HH:MM | YYYY-MM-DDTHH:MM | every 10m | daily HH:MM  (times in ${cfg().tz})`,
-    "One line per task, multiple lines allowed. The runtime removes these lines, schedules the task, " +
-      "and will run it and message the user automatically. Confirm the schedule in one short sentence.");
-  parts.push("",
-    "## Remembering",
-    "- When the user references the past — \"what did I say about…\", \"remember when…\", \"that thing last month\" — " +
-      "do NOT say you forgot. Search first, then answer:",
-      "  bun scripts/search.ts \"keywords\" --limit 10        (full message history, all chats)",
-      "  bun scripts/facts.ts search <term>                   (exact stored facts)",
-    "- After learning a PRECISE durable detail (number, name, address, server, key, preference): " +
-      "store it the same moment:",
-      "  bun scripts/facts.ts add <key> \"<exact value>\"",
-      "  (conversational/project state goes to brain/MEMORY.md instead — keep it under 2,000 chars)",
-    "- The owner may tell you how to treat a specific contact — write it to brain/contacts/<number-or-id>.md " +
-      "(WhatsApp: last 5+ digits; Telegram: chat id). It's loaded automatically for that sender only.",
-    "- Uploaded files are listed in your prompt with their paths — Read them before answering about their content.");
-  return parts.join("\n");
+  return parts.join("\n\n");
 }

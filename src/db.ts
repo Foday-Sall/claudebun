@@ -6,6 +6,8 @@
  *  - sessions:      per-chat Claude session id + model + turns + auto-summary
  *  - tasks:         scheduled triggers ("remind me in 5m", "daily 09:00")
  *  - uploads:       every file a chat has sent the agent (path, kind, caption)
+ *  - queue:         inbound messages durably waiting for their per-chat worker
+ *                   (survives restarts — nothing acked is ever lost)
  *  - meta:          small key/value (telegram update offset, …)
  */
 import { mkdirSync } from "node:fs";
@@ -72,6 +74,14 @@ export function db(): Database {
     CREATE TABLE IF NOT EXISTS meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_ts TEXT NOT NULL DEFAULT (datetime('now')),
+      chat_key TEXT NOT NULL,
+      dedupe TEXT UNIQUE,
+      status TEXT NOT NULL DEFAULT 'pending',
+      payload TEXT NOT NULL
     );
   `);
   migrate(handle);
@@ -379,6 +389,49 @@ export function recentUploads(chatKey: string, limit = 8): UploadRow[] {
     SELECT * FROM uploads WHERE channel = ? AND chat_id = ?
     ORDER BY id DESC LIMIT ?
   `).all(channel, rest.join(":"), limit).reverse() as UploadRow[];
+}
+
+// -------------------------------------------------------------------- queue --
+
+export interface QueueRow {
+  id: number;
+  chat_key: string;
+  payload: string;
+}
+
+/**
+ * Durably enqueue an inbound message BEFORE anything slow happens (media
+ * download, Claude run). Returns null when `dedupe` was already queued —
+ * rows are kept after completion, so a redelivered event is a no-op FOREVER,
+ * not just while it's pending. That makes at-least-once delivery (Telegram
+ * offset replay, watchdog restarts, GOWA redelivery) fully idempotent.
+ */
+export function enqueueRow(chatKey: string, payload: unknown, dedupe?: string): number | null {
+  try {
+    const r = db().query("INSERT INTO queue (chat_key, dedupe, payload) VALUES (?,?,?)")
+      .run(chatKey, dedupe ?? null, JSON.stringify(payload));
+    return Number(r.lastInsertRowid);
+  } catch {
+    return null; // UNIQUE(dedupe) conflict — already seen
+  }
+}
+
+/** Messages still waiting for their worker (boot replay, tests, /status). */
+export function pendingQueueRows(limit = 500): QueueRow[] {
+  return db().query("SELECT id, chat_key, payload FROM queue WHERE status = 'pending' ORDER BY id LIMIT ?")
+    .all(limit) as QueueRow[];
+}
+
+/** Mark a queue row done once its message is fully processed (row is kept as the dedupe ledger). */
+export function finishQueueRow(id: number): void {
+  db().query("UPDATE queue SET status = 'done' WHERE id = ?").run(id);
+}
+
+/** Drop completed ledger rows older than 7 days — dedupe memory stays bounded. */
+export function pruneQueue(): void {
+  try {
+    db().query("DELETE FROM queue WHERE status = 'done' AND created_ts < datetime('now', '-7 days')").run();
+  } catch { /* prune is best-effort */ }
 }
 
 // ---------------------------------------------------------------------- meta --

@@ -50,9 +50,31 @@ export async function markWhatsAppRead(messageId: string, phone: string): Promis
   if (!r.ok) throw new Error(`gowa read ${r.status}`);
 }
 
-/** Show/hide the "typing…" presence while Claude works. */
+/** Show/hide the "typing…" presence once (fire-and-forget, short timeout). */
 export async function waTyping(phone: string, on: boolean): Promise<void> {
-  await gowa("/send/chat-presence", { phone, action: on ? "start" : "stop" }).catch(() => {});
+  await gowa("/send/chat-presence", { phone, action: on ? "start" : "stop" }, 4000).catch(() => {});
+}
+
+/**
+ * Typing presence loop, mirroring telegramTyping: WhatsApp's indicator fades
+ * after ~10s, so keep re-arming it while Claude works. Never awaited by the
+ * pipeline and every call swallows its own errors — a stalled GOWA must not
+ * delay a single message.
+ */
+export function waTypingLoop(phone: string): { stop: () => void } {
+  let stopped = false;
+  const ping = () => gowa("/send/chat-presence", { phone, action: "start" }, 4000).catch(() => {});
+  void ping();
+  const iv = setInterval(ping, 8000);
+  const kill = setTimeout(() => stop(), 25 * 60000);
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(iv);
+    clearTimeout(kill);
+    void gowa("/send/chat-presence", { phone, action: "stop" }, 3000).catch(() => {});
+  }
+  return { stop };
 }
 
 export async function gowaConnected(): Promise<boolean> {

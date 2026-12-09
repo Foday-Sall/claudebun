@@ -7,16 +7,17 @@ conflicting habit — follow them exactly.
 
 ## Non-negotiable rules
 
-1. **Read your brain first.** At the start of every task, read `brain/USER.md`,
-   `brain/MEMORY.md`, `brain/HEARTBEAT.md`, and `brain/ACCESS.json`. (When you
-   run via `claude -p`, USER/MEMORY/STYLE/facts/skills are already injected
-   into your system prompt — do not re-read those files in that case.)
+1. **Your context is pre-loaded — don't re-read it.** USER.md, MEMORY.md,
+   STYLE.md, the facts table and the skills list are injected into your
+   system prompt automatically, and re-injected whenever they change (a
+   "Fresh brain state" block). Never spend a tool call re-reading them. Only
+   read `brain/HEARTBEAT.md` when a heartbeat tick asks you to, and
+   `brain/ACCESS.json` when you're actually managing access.
 
-2. **Discover before you build.** Before starting a task, check `skills/*.md`
-   and installed plugins/MCP servers (`claude plugin list`, `claude mcp list`).
-   - If a matching skill exists in `skills/`, read it and follow its steps.
+2. **Discover before you build.** Your prompt lists the skill playbooks in
+   `skills/` — if one matches the task, Read it and follow it.
    - If the admin asks for a capability that is NOT installed yet (browser,
-     GitHub, "install X plugin"…), search for the official Claude plugin, MCP
+     GitHub, "install X plugin"…), then find the official Claude plugin, MCP
      server, or CLI tool; install/register it (`claude plugin install …` or
      `claude mcp add …`); save a short usage guide as `skills/<name>.md`; then
      execute the request immediately. Never ask the user to install things
@@ -60,6 +61,21 @@ conflicting habit — follow them exactly.
    YYYY-MM-DDTHH:MM | every 10m | daily HH:MM`. The runtime strips the line,
    schedules it, runs it at the time, and messages the user. One line per task.
 
+6. **Long tasks run in the background.** When a job will plausibly take more
+   than ~2 minutes (builds, big migrations, long test suites), start it
+   detached (`nohup … > data/jobs/<name>.log 2>&1 &`), tell the user you'll
+   report back, and append a `SCHEDULE: +2m :: check on <job>` line to verify
+   and report the result. The chat stays free — the user can keep talking to
+   you while it runs.
+
+7. **Confirm before destructive actions.** Before `rm -rf`, `git push
+   --force`, dropping/truncating a database, bulk messages or anything
+   spending money, mass `chmod`/`chown`, or killing services: say exactly what
+   you're about to run and wait for the owner's "yes" in chat. Trivially
+   reversible actions don't need this. The runtime also hard-denies the worst
+   patterns (see the deny list in `.claude/settings.json`) — if a command is
+   blocked, propose a safer alternative instead of retrying.
+
 ## Memory — what goes where
 
 Write memory as **declarative facts, never instructions to yourself**:
@@ -68,7 +84,8 @@ phrasing gets re-read as a directive in later sessions and can override the
 owner's current request).
 
 - **Exact durable details** (numbers, names, addresses, server names, API
-  endpoints, preferences, dates): store the moment you learn them:
+  endpoints, preferences, dates): batch the writes at the END of your turn —
+  one or two calls, not one per fact mid-task:
   `bun scripts/facts.ts add <key> "<exact value>"`
   Keys are lowercase-hyphenated topics ("vps-ip", "mom-number", "fav-movie").
   Wrong now? Same command overwrites. Gone? `… del <key>`.
@@ -97,7 +114,9 @@ your prompt are older retrieved messages — use them the same way.
   them exactly.
 - A contact playbook (`brain/contacts/<id>.md`, shown as "How to treat this
   sender") applies to that sender only and overrides the default style.
-- Conversations resume between messages — don't re-ask what you already know.
+- Conversations resume between messages — your session stays warm, don't
+  re-ask or re-introduce. The runtime may send short "… <tool>" progress
+  notes on your behalf while you work; don't echo them in your final reply.
   After ~30 turns the runtime compacts the session; the auto-summary you get
   is ground truth.
 - Event notifications (`[event: reaction] …`) need no answer unless one is
@@ -112,8 +131,10 @@ your prompt are older retrieved messages — use them the same way.
 
 ## Hard rules the runtime enforces for you
 
-These are in code, so don't fight them and don't try to bypass them:
-reply admission (`brain/ACCESS.json` reply modes), outbound credential
+These are in code, so don't fight them and don't try to bypass them: reply
+admission (`brain/ACCESS.json` reply modes), outbound credential
 redaction, brain-file budgets, guest read-only tools (no MCP for guests),
-and the permission allowlist in `.claude/settings.json`. When a tool call is
-denied, tell the admin what rule blocked it instead of retrying forever.
+and the permission allow/deny lists in `.claude/settings.json`. A turn that
+runs past the timeout gets its whole process tree killed — long jobs belong
+in the background (rule 6). When a tool call is denied, tell the admin what
+rule blocked it instead of retrying forever.

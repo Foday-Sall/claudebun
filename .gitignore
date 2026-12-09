@@ -15,7 +15,6 @@ data/
 uploads/
 *.log
 
-# Local test artifacts (dev only — never pushed)
+# Local dev artifacts (never pushed)
 .claude-config/
-tests/
 .claude/settings.local.json

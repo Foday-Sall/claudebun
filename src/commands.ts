@@ -30,7 +30,7 @@ export interface CmdResult {
   handled: boolean;
   reply?: string;
   /** server performs this after the reply is sent */
-  action?: "restart" | "update";
+  action?: "restart" | "update" | "resetSession";
 }
 
 export const MODEL_ALIASES: Record<string, string> = {
@@ -328,12 +328,18 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
         return { handled: true, reply: `Unknown model "${arg}". Try: /model sonnet | opus | haiku` };
       }
       setModel(ctx.chatKey, model);
-      return { handled: true, reply: `Model set to ${model} for this chat.` };
+      // The running session keeps its model; the server kills it so the next
+      // message respawns (resumed) on the new one.
+      return { handled: true, reply: `Model set to ${model} for this chat — applies from your next message.`, action: "resetSession" };
     }
 
     case "/new": case "/clear": {
       clearSession(ctx.chatKey);
-      return { handled: true, reply: "Fresh conversation started — previous history in this chat is cleared (long-term memory stays)." };
+      return {
+        handled: true,
+        reply: "Fresh conversation started — previous history in this chat is cleared (long-term memory stays).",
+        action: "resetSession", // also drop the warm process so it truly starts fresh
+      };
     }
 
     case "/status": {

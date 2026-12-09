@@ -22,7 +22,19 @@
       "Read(**/.env.*)",
       "Read(~/.claude.json)",
       "Read(~/.ssh/**)",
-      "Read(**/.git-credentials*)"
+      "Read(**/.git-credentials*)",
+      "Bash(rm -rf /:*)",
+      "Bash(rm -rf /*)",
+      "Bash(sudo rm -rf /:*)",
+      "Bash(mkfs*)",
+      "Bash(dd if=*of=/dev/sd*)",
+      "Bash(dd if=*of=/dev/nvm*)",
+      "Bash(dd if=*of=/dev/vd*)",
+      "Bash(chmod -R 777 /:*)",
+      "Bash(chown -R * /*)",
+      "Bash(:(){ :|:& };:)",
+      "Bash(shutdown*)",
+      "Bash(reboot*)"
     ]
   }
 }

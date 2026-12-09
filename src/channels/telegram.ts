@@ -94,14 +94,19 @@ export async function deleteTelegramWebhook(): Promise<void> {
 
 /**
  * Long-poll getUpdates. Each update is dispatched via onUpdate and the offset
- * advances immediately, so a slow Claude run never blocks other chats.
+ * commits only AFTER onUpdate resolves — with the durable queue that happens
+ * within milliseconds of the message hitting SQLite, so a crash mid-processing
+ * replays the update (dedupe makes the replay idempotent) instead of losing
+ * it. A poison update intentionally blocks the poll (visible in logs) rather
+ * than being silently skipped.
  */
 export async function startTelegramPolling(
-  onUpdate: (u: TgUpdate) => void,
+  onUpdate: (u: TgUpdate) => Promise<void> | void,
   getOffset: () => number,
   setOffset: (n: number) => void,
-): Promise<never> {
-  for (;;) {
+  signal?: AbortSignal,
+): Promise<void> {
+  while (!signal?.aborted) {
     try {
       const updates: TgUpdate[] = await tg("getUpdates", {
         offset: getOffset(),
@@ -109,14 +114,15 @@ export async function startTelegramPolling(
         allowed_updates: ["message", "edited_message"],
       }, 35000) ?? [];
       for (const u of updates) {
+        await onUpdate(u);
         setOffset(u.update_id + 1);
-        onUpdate(u);
       }
     } catch (err) {
       if (String(err).includes("409")) {
         // A leftover webhook from an earlier setup is stealing updates.
         await deleteTelegramWebhook();
       }
+      console.error("[telegram polling]", String(err).slice(0, 200));
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
