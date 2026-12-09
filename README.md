@@ -241,7 +241,7 @@ must personalize:
 
 ```json
 {
-  "admins": { "whatsapp": ["3552116"], "telegram": ["8951871808"] },
+  "admins": { "whatsapp": ["1234567"], "telegram": ["123456789"] },
   "guests": { "whatsapp": [], "telegram": [] },
   "settings": { "replyMode": "whitelist" }
 }

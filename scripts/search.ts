@@ -2,7 +2,7 @@
  * search.ts — deep history search CLI (FTS5 messages + facts table).
  *
  *   bun scripts/search.ts "deploy failed"            (everything, all chats)
- *   bun scripts/search.ts "invoice" --chat 8951871808
+ *   bun scripts/search.ts "invoice" --chat 123456789
  *   bun scripts/search.ts "cron" --limit 30
  *
  * Used by /search, by the recall engine, and by Claude itself (documented in

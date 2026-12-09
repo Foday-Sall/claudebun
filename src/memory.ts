@@ -59,8 +59,8 @@ export function saveAccess(a: Access): void {
 }
 
 /**
- * WhatsApp sender IDs arrive as full JIDs (2213552116@s.whatsapp.net), so
- * entries match on the tail of the local part ("3552116" matches any country
+ * WhatsApp sender IDs arrive as full JIDs (2201234567@s.whatsapp.net), so
+ * entries match on the tail of the local part ("1234567" matches any country
  * prefix, minimum 5 digits). Telegram chat IDs match exactly.
  */
 export function classifySender(channel: "whatsapp" | "telegram", senderId: string): Role | null {
