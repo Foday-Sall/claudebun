@@ -23,7 +23,6 @@ export interface When {
   label: string;
 }
 
-// ------------------------------------------------------------------ time math --
 
 /** Wall-clock parts of an instant inside a named timezone. */
 function partsIn(ms: number, tz: string) {
@@ -144,7 +143,6 @@ export function humanDelay(at: number, now = Date.now()): string {
   return `in ${Math.round(hours / 24)}d`;
 }
 
-// ------------------------------------------------------------ marker protocol --
 
 export interface Extracted {
   /** reply text with all SCHEDULE lines removed */

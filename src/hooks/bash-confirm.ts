@@ -81,7 +81,6 @@ async function main() {
   }
   if (!GATED_TOOLS.has(input?.tool_name)) process.exit(0); // only gated tools
 
-  // ---- hard-deny list: safety rules no "yes" can override --------------------
   if (input?.tool_name === "Bash") {
     const violation = commandViolation(String(input?.tool_input?.command ?? ""));
     if (violation) out(deny(violation.reason));
@@ -89,7 +88,6 @@ async function main() {
 
   if (!env.CLAUDEBUN_PORT || env.BASH_CONFIRM === "0") process.exit(0);
 
-  // ---- what needs confirming: a Bash command, or a protected-file edit ------
   let command: string;
   let description: string | undefined;
   if (input?.tool_name === "Bash") {

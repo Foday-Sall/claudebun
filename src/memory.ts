@@ -120,7 +120,6 @@ export function admitSender(channel: "whatsapp" | "telegram", senderId: string):
   return { role: role ?? "guest", allowed: role === "guest" && mode !== "mute", stranger };
 }
 
-// ------------------------------------------------------ stranger rate limiter --
 
 const STRANGER_WINDOW_MS = 3600_000;
 const STRANGER_MAX = 8;
@@ -144,7 +143,6 @@ export function rateLimitStranger(senderId: string, now = Date.now()): boolean {
   return true;
 }
 
-// ------------------------------------------------------------------- brain md --
 
 export interface Brain {
   user: string;
@@ -193,7 +191,6 @@ export function loadBrain(): Brain {
   return brain;
 }
 
-// ---------------------------------------------------------- contact profiles --
 
 /**
  * Per-sender playbook: brain/contacts/<tail>.md. WhatsApp matches on the tail
@@ -238,7 +235,6 @@ export function listContacts(): string[] {
   }
 }
 
-// ------------------------------------------------------------------ recall --
 
 const STOPWORDS = new Set([
   "the", "and", "for", "you", "your", "youre", "what", "when", "where", "who",
@@ -273,7 +269,7 @@ export function recallFor(
   if (!kws.length) return [];
   const query = kws.map((k) => `"${k}"`).join(" OR ");
   const cutoff = Date.now() - 30 * 60_000;
-  const hits = searchMessages(query, { chatId, limit: 60, raw: true })
+  const hits = searchMessages(query, { channel, chatId, limit: 60, raw: true })
     .filter((h) => h.channel !== "system")
     .filter((h) => {
       const t = Date.parse(h.ts.replace(" ", "T") + "Z");
@@ -301,7 +297,6 @@ export function formatRecall(lines: RecallLine[]): string {
   }).join("\n");
 }
 
-// ------------------------------------------------------------------ skills --
 
 /** Skill playbooks are scanned by filename on every call. */
 export function listSkills(): string[] {

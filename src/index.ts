@@ -22,7 +22,6 @@ import {
 const [, , mode, ...rest] = process.argv;
 
 async function main(): Promise<void> {
-  // ---- one-shot CLI chat (admin role) --------------------------------------
   if (mode === "--cli") {
     let prompt = rest.join(" ").trim();
     if (!prompt && !process.stdin.isTTY) {
@@ -41,14 +40,12 @@ async function main(): Promise<void> {
     return;
   }
 
-  // ---- heartbeat tick --------------------------------------------------------
   if (mode === "--heartbeat") {
     await runHeartbeat();
     closeDb();
     return;
   }
 
-  // ---- default: server --------------------------------------------------------
   // FAIL-CLOSED allowlist: a daemon with no admins configured would serve
   // nobody and silently admit strangers in "all" mode — refuse to start.
   // (Shipped after a vulnerability in the reference implementation.)
@@ -67,7 +64,6 @@ async function main(): Promise<void> {
 
   const c = cfg();
 
-  // ---- hard enforcement: channel plugins, single instance -------------------
   // A plugin enabled in the USER scope (~/.claude/settings.json) starts a
   // second Telegram poller and the bot stops replying (the 409 war). Disable
   // them here on every boot — the --settings override on each spawn is the

@@ -29,6 +29,8 @@ import {
 export interface SessionTurn extends ClaudeTurn {
   /** Emitted for every tool the session runs — used for progress notes. */
   onProgress?: (note: string) => void;
+  /** Hash of the contact block — lets the pipeline push only what changed. */
+  contactHash?: string;
 }
 
 export interface LiveInfo {
@@ -36,6 +38,7 @@ export interface LiveInfo {
   role: Role;
   sessionId: string;
   brainHash: string;
+  contactHash: string;
 }
 
 interface PendingTurn {
@@ -51,6 +54,7 @@ interface LiveSession {
   model: string;
   role: Role;
   brainHash: string;
+  contactHash: string;
   proc: Bun.Subprocess;
   grouped: boolean;
   alive: boolean;
@@ -155,7 +159,7 @@ export class ClaudeSessionManager {
   peek(chatKey: string): LiveInfo | null {
     const s = this.live.get(chatKey);
     return s && s.alive
-      ? { model: s.model, role: s.role, sessionId: s.sessionId, brainHash: s.brainHash }
+      ? { model: s.model, role: s.role, sessionId: s.sessionId, brainHash: s.brainHash, contactHash: s.contactHash }
       : null;
   }
 
@@ -188,10 +192,10 @@ export class ClaudeSessionManager {
     return { sessions: alive.length, models: [...new Set(alive.map((s) => s.model))] };
   }
 
-  /** Record the brain hash a live session was last synced to. */
-  noteBrainHash(chatKey: string, hash: string): void {
+  /** Record the brain/contact hashes a live session was last synced to. */
+  noteBrainHash(chatKey: string, brainHash: string, contactHash: string): void {
     const s = this.live.get(chatKey);
-    if (s) s.brainHash = hash;
+    if (s) { s.brainHash = brainHash; s.contactHash = contactHash; }
   }
 
   /** Run one turn through the chat's persistent session, spawning it if needed. */
@@ -214,7 +218,6 @@ export class ClaudeSessionManager {
     return { text: "", sessionId: null, error: "claude session failed twice — try again" };
   }
 
-  // ------------------------------------------------------------------ private --
 
   private ensure(chatKey: string, t: SessionTurn, resumeId: string | null): LiveSession {
     const c = cfg();
@@ -246,6 +249,7 @@ export class ClaudeSessionManager {
     const s: LiveSession = {
       chatKey, sessionId, model, role: t.role,
       brainHash: t.brainHash ?? "",
+      contactHash: t.contactHash ?? "",
       proc: g.proc, grouped: g.grouped, alive: true,
       lastUsed: Date.now(), pending: null, stderrTail: "", resumeBroken: false,
       stdoutDone: Promise.resolve(),

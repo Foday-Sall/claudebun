@@ -192,7 +192,6 @@ function spawn(bin: string, args: string[], role: Role, chatKey?: string) {
   });
 }
 
-// ------------------------------------------------------------- model routing --
 
 const CHIT_CHAT = new RegExp(
   "^(?:" +

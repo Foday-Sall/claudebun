@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import {
   addTask, cancelTask, dueTasks, enqueueRow, finishQueueRow, finishTask, getFact,
   pendingQueueRows, pendingTasks, searchFacts, setFact, getSession, setSession,
-  setSummary, bumpTurns,
+  setSummary, bumpTurns, logMessage, searchMessages,
 } from "../src/db";
 
 describe("facts", () => {
@@ -82,5 +82,27 @@ describe("durable queue", () => {
     const row = pendingQueueRows().find((r) => r.id === id)!;
     expect(JSON.parse(row.payload)).toEqual(payload);
     finishQueueRow(id);
+  });
+});
+
+describe("chat-scoped message search (FTS v3: filter inside MATCH)", () => {
+  test("channel+chatId search returns ONLY that chat's rows", () => {
+    logMessage("telegram", "111", "alice", "admin", "in", "deploy the kubernetes cluster");
+    logMessage("telegram", "222", "bob", "admin", "in", "deploy the flaky database");
+    const mine = searchMessages("deploy", { channel: "telegram", chatId: "111" });
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.chat_key).toBe("telegram:111");
+    expect(mine[0]!.text).toContain("kubernetes");
+    expect(searchMessages("flaky", { channel: "telegram", chatId: "111" })).toHaveLength(0);
+  });
+
+  test("all-chats search (no channel) still sees everything", () => {
+    expect(searchMessages("deploy").length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("chatId without channel still filters (LIKE fallback)", () => {
+    const mine = searchMessages("deploy", { chatId: "222" });
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.chat_key).toBe("telegram:222");
   });
 });

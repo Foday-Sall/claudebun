@@ -5,13 +5,15 @@
  * commit ordering, model routing, progress notes, compaction, session resets.
  */
 import "./setup";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { startServer, type Inbound, type ServerHandle } from "../src/server";
 import {
   finishQueueRow, getModel, pendingQueueRows, pendingTasks, recentMessages,
   recentUploads, setModel, getSession,
 } from "../src/db";
-import { saveAccess } from "../src/memory";
+import { buildStaticContext, contactProfile, fnv1a, saveAccess } from "../src/memory";
 
 const WA_ADMIN = "1000000001@s.whatsapp.net";
 const TG_ADMIN = "7000000001";
@@ -520,5 +522,71 @@ describe("compaction", () => {
     expect(s?.summary).toContain("summary of the chat");
     expect(s?.session_id).toBeNull(); // fresh session next turn
     expect(c.killed).toContain(`telegram:${TG_ADMIN}`); // warm process dropped
+  });
+});
+
+describe("brain delta push — only what changed reaches the warm session", () => {
+  const contactFile = join(process.env.BRAIN_DIR!, "contacts", `${TG_ADMIN}.md`);
+  beforeEach(() => writeFileSync(contactFile, "Be extra terse with this sender."));
+  afterEach(() => { try { rmSync(contactFile, { force: true }); } catch { /* gone */ } });
+
+  function currentBlocks() {
+    const contact = contactProfile("telegram", String(TG_ADMIN));
+    const contactBlock = contact
+      ? `## How to treat this sender (owner's playbook, brain/contacts/${contact.file})\n${contact.content}`
+      : "";
+    return { contactBlock, brainBlock: buildStaticContext("admin") };
+  }
+
+  function deltaServer(live: () => any): { server: ServerHandle; prompts: string[] } {
+    const prompts: string[] = [];
+    const server = startServer({
+      run: async (t: any) => { prompts.push(t.prompt); return { text: "ok", sessionId: "warm" }; },
+      runOnce: async () => ({ text: "s", sessionId: null }),
+      sendWA: async () => {}, sendTG: async () => {},
+      downloadWA: async () => undefined, downloadTG: async () => undefined,
+      peekSession: live, noteBrainHash: () => {}, killSession: () => {},
+      compactAfterTurns: 999,
+    });
+    servers.push(server);
+    return { server, prompts };
+  }
+
+  test("nothing changed → NO fresh-brain block (the old whole-context resend is gone)", async () => {
+    const { contactBlock, brainBlock } = currentBlocks();
+    const { server, prompts } = deltaServer(() => ({
+      model: "sonnet", role: "admin", sessionId: "warm",
+      brainHash: fnv1a(brainBlock), contactHash: fnv1a(contactBlock),
+    }));
+    await server.handleTelegramUpdate(tgUpdate(1080, { text: "regular message" }));
+    await server.idle();
+    expect(prompts[0]).not.toContain("Fresh brain state");
+  });
+
+  test("brain changed → push brain ONLY: no summary, no contact playbook resend", async () => {
+    const { contactBlock, brainBlock } = currentBlocks();
+    const { server, prompts } = deltaServer(() => ({
+      model: "sonnet", role: "admin", sessionId: "warm",
+      brainHash: "STALE", contactHash: fnv1a(contactBlock),
+    }));
+    await server.handleTelegramUpdate(tgUpdate(1081, { text: "another message" }));
+    await server.idle();
+    expect(prompts[0]).toContain("Fresh brain state (only what changed");
+    expect(prompts[0]).toContain("## User preferences"); // the brain block rode along
+    expect(prompts[0]).not.toContain("How to treat this sender"); // contact unchanged → not resent
+    expect(prompts[0]).not.toContain("## Earlier in this conversation"); // summary never rides the delta
+  });
+
+  test("contact changed → push contact ONLY: brain not re-sent", async () => {
+    const { contactBlock, brainBlock } = currentBlocks();
+    const { server, prompts } = deltaServer(() => ({
+      model: "sonnet", role: "admin", sessionId: "warm",
+      brainHash: fnv1a(brainBlock), contactHash: "STALE",
+    }));
+    await server.handleTelegramUpdate(tgUpdate(1082, { text: "third message" }));
+    await server.idle();
+    expect(prompts[0]).toContain("Fresh brain state (only what changed");
+    expect(prompts[0]).toContain("How to treat this sender"); // the playbook rode along
+    expect(prompts[0]).not.toContain("## User preferences"); // brain unchanged → not resent
   });
 });
