@@ -1,11 +1,22 @@
 /**
- * hooks/bash-confirm.ts — Claude Code PreToolUse hook: every Bash tool call
- * from a bot-spawned session requires an explicit "yes" from the owner in
- * chat before it runs. Enforced at HARNESS level (Claude Code's own hook
- * system calls this script; the model cannot skip it).
+ * hooks/bash-confirm.ts — Claude Code PreToolUse hook (harness-enforced).
  *
- * Flow:
- *   1. Claude wants Bash → this hook fires with the command on stdin.
+ * Two gates, both enforced HERE so no prompt can talk its way past them:
+ *
+ * 1. Bash confirmation: every Bash tool call from a bot-spawned session
+ *    needs an explicit "yes" from the owner in chat (see the flow below).
+ *
+ * 2. Hard enforcement of the repo's safety rules:
+ *    - commands that enable/install a banned channel plugin, kill the
+ *      watchdog, or bypass this gate are denied OUTRIGHT — the owner's
+ *      "yes" cannot override them;
+ *    - Edit/Write/NotebookEdit on protected files (.claude/settings.json,
+ *      src/hooks/, data/internal-secret, CLAUDE.md, brain/ACCESS.json,
+ *      scripts/watchdog.sh, scripts/update.sh) go through the same chat
+ *      confirmation as Bash commands.
+ *
+ * Flow (identical for Bash commands and protected-file edits):
+ *   1. Claude wants a tool → this hook fires with the call on stdin.
  *   2. It POSTs to the bot's internal route (127.0.0.1:$CLAUDEBUN_PORT,
  *      shared secret in env — only bot-spawned processes have it). The bot
  *      messages the chat: "Reply yes to approve · no to deny".
@@ -14,9 +25,20 @@
  *
  * Fails CLOSED: bot unreachable, timeout, malformed input → deny.
  *
- * Runs as `bun` with the repo as project dir, so it uses NO imports — env in,
- * JSON out — and never touches the DB or channel tokens.
+ * Runs as `bun` with the repo as project dir. It imports ONLY src/enforce.ts
+ * (a pure node:builtin module) — no config, no DB, no channel tokens.
  */
+
+import { commandViolation, isProtectedFile } from "../enforce";
+
+const env = process.env;
+const PORT = env.CLAUDEBUN_PORT;
+const SECRET = env.CLAUDEBUN_INTERNAL_SECRET ?? "";
+const CHAT_KEY = env.CLAUDEBUN_CHAT_KEY ?? "";
+const BASE = `http://127.0.0.1:${PORT}/internal/confirm`;
+const TIMEOUT_MS = Math.min(300_000, parseInt(env.CONFIRM_TIMEOUT_MS ?? "240000", 10) || 240_000);
+const POLL_MS = 2000;
+
 const ALLOW = {
   hookSpecificOutput: {
     hookEventName: "PreToolUse",
@@ -39,26 +61,17 @@ function out(decision: unknown): never {
   process.exit(0);
 }
 
-const env = process.env;
-
-// Not spawned by the bot (no port) or confirmation disabled → no opinion;
-// Claude Code's normal permission rules decide. Covers interactive `claude`
-// runs in the repo dir by the owner, and --cli usage.
-if (!env.CLAUDEBUN_PORT || env.BASH_CONFIRM === "0") {
-  process.exit(0);
-}
-
-const PORT = env.CLAUDEBUN_PORT;
-const SECRET = env.CLAUDEBUN_INTERNAL_SECRET ?? "";
-const CHAT_KEY = env.CLAUDEBUN_CHAT_KEY ?? "";
-const BASE = `http://127.0.0.1:${PORT}/internal/confirm`;
-const TIMEOUT_MS = Math.min(300_000, parseInt(env.CONFIRM_TIMEOUT_MS ?? "240000", 10) || 240_000);
-const POLL_MS = 2000;
+const GATED_TOOLS = new Set(["Bash", "Edit", "Write", "NotebookEdit"]);
 
 async function readStdin(): Promise<string> {
   return new Response(Bun.stdin.stream()).text();
 }
 
+// Not spawned by the bot (no port) or confirmation disabled → no opinion;
+// Claude Code's normal permission rules decide. Covers interactive `claude`
+// runs in the repo dir by the owner, and --cli usage. (Checked AFTER the
+// stdin parse + hard-deny list below, so banned commands are denied in every
+// context the hook runs in.)
 async function main() {
   let input: any;
   try {
@@ -66,15 +79,36 @@ async function main() {
   } catch {
     out(deny("malformed hook input"));
   }
-  if (input?.tool_name !== "Bash") process.exit(0); // only Bash is confirmed
+  if (!GATED_TOOLS.has(input?.tool_name)) process.exit(0); // only gated tools
+
+  // ---- hard-deny list: safety rules no "yes" can override --------------------
+  if (input?.tool_name === "Bash") {
+    const violation = commandViolation(String(input?.tool_input?.command ?? ""));
+    if (violation) out(deny(violation.reason));
+  }
+
+  if (!env.CLAUDEBUN_PORT || env.BASH_CONFIRM === "0") process.exit(0);
+
+  // ---- what needs confirming: a Bash command, or a protected-file edit ------
+  let command: string;
+  let description: string | undefined;
+  if (input?.tool_name === "Bash") {
+    command = String(input?.tool_input?.command ?? "").slice(0, 500);
+    if (typeof input?.tool_input?.description === "string") {
+      description = input.tool_input.description.slice(0, 200);
+    }
+  } else {
+    const filePath = String(input?.tool_input?.file_path ?? "");
+    if (!isProtectedFile(filePath)) process.exit(0); // normal edit — no opinion
+    command = `${input.tool_name} ${filePath}`.slice(0, 500);
+    const change = String(input?.tool_input?.content ?? input?.tool_input?.new_string ?? "");
+    description = `protected file${change ? `: ${change.slice(0, 120)}` : ""}`;
+  }
   // No chat to confirm through (e.g. a spawn without chatKey) → fail closed
   // with a reason the model can act on, instead of a confusing 400.
   if (!CHAT_KEY.includes(":")) {
     out(deny("Bash needs a chat to confirm through — this context has none. Finish without shell commands, or tell the owner to run it from a chat."));
   }
-  const command = String(input?.tool_input?.command ?? "").slice(0, 500);
-  const description = typeof input?.tool_input?.description === "string"
-    ? input.tool_input.description.slice(0, 200) : undefined;
   if (!command) out(deny("no command to confirm"));
 
   let id: string | null = null;

@@ -20,6 +20,7 @@
  */
 import { cfg } from "./config";
 import { buildStaticContext, type Role } from "./memory";
+import { PLUGIN_SETTINGS_ARG } from "./enforce";
 import { killTree, spawnGroup, type GroupSpawn } from "./proc";
 import {
   DENIED_TOOLS, envFor, toolArgs, type ClaudeResult, type ClaudeTurn,
@@ -111,6 +112,28 @@ async function pipeLines(
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Args for one persistent session spawn (exported for the enforcement tests). */
+export function buildSessionArgs(
+  t: SessionTurn, model: string, sessionId: string, resumeId: string | null,
+): string[] {
+  const c = cfg();
+  return [
+    "-p",
+    "--input-format", "stream-json",
+    "--output-format", "stream-json",
+    "--verbose",
+    "--model", model,
+    "--max-turns", String(c.claudeMaxTurns),
+    ...toolArgs(t.role),
+    "--disallowedTools", DENIED_TOOLS,
+    ...PLUGIN_SETTINGS_ARG, // channel plugins can never load, whatever the settings files say
+    ...(t.effort ? ["--effort", t.effort] : []),
+    ...(t.role === "guest" ? ["--strict-mcp-config"] : []),
+    ...(resumeId ? ["--resume", resumeId] : ["--session-id", sessionId]),
+    "--append-system-prompt", t.staticContext ?? buildStaticContext(t.role),
+  ];
+}
 
 export class ClaudeSessionManager {
   private live = new Map<string, LiveSession>();
@@ -217,21 +240,7 @@ export class ClaudeSessionManager {
   ): LiveSession {
     const c = cfg();
     const sessionId = resumeId ?? crypto.randomUUID();
-    const args = [
-      "-p",
-      "--input-format", "stream-json",
-      "--output-format", "stream-json",
-      "--verbose",
-      "--model", model,
-      "--max-turns", String(c.claudeMaxTurns),
-      ...toolArgs(t.role),
-      "--disallowedTools", DENIED_TOOLS,
-      ...(t.effort ? ["--effort", t.effort] : []),
-      ...(t.role === "guest" ? ["--strict-mcp-config"] : []),
-      ...(resumeId ? ["--resume", resumeId] : ["--session-id", sessionId]),
-      "--append-system-prompt", t.staticContext ?? buildStaticContext(t.role),
-    ];
-    const g: GroupSpawn = spawnGroup([c.claudeBin, ...args], {
+    const g: GroupSpawn = spawnGroup([c.claudeBin, ...buildSessionArgs(t, model, sessionId, resumeId)], {
       env: { ...envFor(t.role, chatKey), NO_COLOR: "1", TERM: "dumb" },
     });
     const s: LiveSession = {

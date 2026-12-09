@@ -6,11 +6,14 @@
  */
 import { cfg } from "./config";
 import { runClaude } from "./claude";
+import { acquireDaemonLock, sanitizeUserSettings } from "./enforce";
 import { sessions } from "./session";
 import { closeDb, getSession, setSession } from "./db";
 import { startServer } from "./server";
 import { runHeartbeat } from "./heartbeat";
 import { loadAccess } from "./memory";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   deleteTelegramWebhook, setTelegramWebhook, startTelegramPolling,
 } from "./channels/telegram";
@@ -61,10 +64,31 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const c = cfg();
+
+  // ---- hard enforcement: channel plugins, single instance -------------------
+  // A plugin enabled in the USER scope (~/.claude/settings.json) starts a
+  // second Telegram poller and the bot stops replying (the 409 war). Disable
+  // them here on every boot — the --settings override on each spawn is the
+  // second layer, this is the first.
+  for (const name of sanitizeUserSettings(join(homedir(), ".claude", "settings.json"))) {
+    console.warn(`[security] disabled banned channel plugin in ~/.claude/settings.json: ${name}`);
+  }
+
+  // One daemon per box: two servers = two pollers = 409 war + double replies.
+  const releaseLock = acquireDaemonLock(join(c.dataDir, "daemon.lock"));
+  if (!releaseLock) {
+    console.error(
+      "FATAL: another claude-chat daemon is already running (data/daemon.lock holds a live pid).\n" +
+      "Refusing to start a second one — it would fight over the Telegram token and double-reply.\n" +
+      "Stop the other instance first (scripts/watchdog.sh owns the tmux session claude-chat).",
+    );
+    process.exit(1);
+  }
+
   const server = startServer();
   console.log(`claude-chat server listening on :${server.port}`);
 
-  const c = cfg();
   if (!c.webhookToken) console.warn("WEBHOOK_TOKEN is not set: WhatsApp webhooks are refused until you set it.");
   if (c.telegramMode === "webhook" && !c.telegramSecret) console.warn("TELEGRAM_WEBHOOK_SECRET is not set: Telegram webhooks are refused.");
   if (c.telegramToken && c.telegramMode === "poll") {
@@ -92,6 +116,7 @@ async function main(): Promise<void> {
   const shutdown = () => {
     sessions.killAll();
     server.stop();
+    releaseLock();
     closeDb();
     process.exit(0);
   };

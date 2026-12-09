@@ -117,6 +117,20 @@ else
   warn "crontab unavailable — run scripts/heartbeat.sh from your own scheduler"
 fi
 
+# --- Pre-commit secret gate ------------------------------------------------------
+# Every `git commit` in this checkout runs scripts/secret-scan.ts on the staged
+# files: real tokens (ghp_, sk-, xoxb-, keys) and the admin's personal IDs
+# block the commit. CI runs the same scanner with --all.
+if [ -d .git ]; then
+  mkdir -p .git/hooks
+  HOOK=".git/hooks/pre-commit"
+  if ! grep -q secret-scan "$HOOK" 2>/dev/null; then
+    printf '#!/usr/bin/env bash\nexec bun "$(git rev-parse --show-toplevel)/scripts/secret-scan.ts" "$@"\n' > "$HOOK"
+    chmod +x "$HOOK"
+    log "pre-commit secret gate installed (.git/hooks/pre-commit)"
+  fi
+fi
+
 # --- Next steps ---------------------------------------------------------------------
 log "done. Next steps:"
 echo "  1) edit .env (TELEGRAM_BOT_TOKEN from @BotFather, GOWA_BASIC_AUTH_PASSWORD)"

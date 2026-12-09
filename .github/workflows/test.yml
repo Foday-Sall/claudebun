@@ -12,5 +12,7 @@ jobs:
           bun-version: latest
       - name: Bundle check (imports resolve, syntax parses)
         run: bun build src/index.ts --target bun --outfile /tmp/claudebun-check.js
+      - name: Secret scan (tokens, private keys, personal IDs)
+        run: bun scripts/secret-scan.ts --all
       - name: Unit tests
         run: bun test

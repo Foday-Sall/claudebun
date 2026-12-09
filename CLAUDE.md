@@ -132,12 +132,33 @@ your prompt are older retrieved messages — use them the same way.
 ## Hard rules the runtime enforces for you
 
 These are in code, so don't fight them and don't try to bypass them: reply
-admission (`brain/ACCESS.json` reply modes), outbound credential
-redaction, brain-file budgets, guest read-only tools (no MCP for guests),
-and the permission allow/deny lists in `.claude/settings.json`. A turn that
-runs past the timeout gets its whole process tree killed — long jobs belong
-in the background (rule 6). When a tool call is denied, tell the admin what
-rule blocked it instead of retrying forever.
+admission (`brain/ACCESS.json` reply modes), outbound credential/PII redaction
+(tokens, private keys, admin phone/chat ids — even inside Bash commands you
+ask to have confirmed), brain-file budgets, guest read-only tools (no MCP for
+guests), and the permission allow/deny lists in `.claude/settings.json`. A
+turn that runs past the timeout gets its whole process tree killed — long
+jobs belong in the background (rule 6). When a tool call is denied, tell the
+admin what rule blocked it instead of retrying forever.
+
+Additional hard gates (src/enforce.ts + the PreToolUse hook in src/hooks/):
+
+- **Channel plugins can never load.** Every `claude` spawn carries a
+  `--settings` override disabling `telegram@claude-plugins-official` and
+  `whatsapp@gowa`, and the daemon sanitizes `~/.claude/settings.json` on
+  every boot. Commands that install or enable them are denied outright —
+  not even the owner's "yes" overrides that.
+- **One daemon per box.** A pid lock (`data/daemon.lock`) refuses to start a
+  second server — two pollers cause the 409 war and double replies.
+- **Protected files need the owner's "yes"**: `.claude/settings.json`,
+  `src/hooks/`, `data/internal-secret`, `CLAUDE.md`, `brain/ACCESS.json`,
+  `scripts/watchdog.sh`, `scripts/update.sh`. Editing them (Edit/Write/Bash
+  alike) routes through the same chat confirmation as Bash commands.
+- **Killing the watchdog or bypassing the Bash gate is denied outright**
+  (including `BASH_CONFIRM=0` tricks and reading `data/internal-secret`
+  into output).
+- **Commits are scanned**: a pre-commit hook and CI run
+  `scripts/secret-scan.ts`; real tokens, private keys, and personal IDs
+  block the commit.
 
 ## Bash needs the owner's "yes" (harness-enforced)
 

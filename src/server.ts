@@ -495,7 +495,9 @@ export function startServer(deps: Partial<Deps> = {}) {
     const what = p.description ? ` (${p.description})` : "";
     return [
       `🔐 Bash approval needed${what}:`,
-      p.command.slice(0, 400),
+      // The command may embed a token (git push https://x-access-token:…@…)
+      // — redact before it reaches the phone.
+      redactSecrets(p.command).slice(0, 400),
       "",
       "Reply: yes to approve · no to deny · yes all to approve everything for 10 min",
     ].join("\n");
@@ -505,7 +507,7 @@ export function startServer(deps: Partial<Deps> = {}) {
   setInterval(() => {
     for (const p of expireStale(cfg().confirmTimeoutMs)) {
       void sendByKey(p.chatKey,
-        `⏱ No approval in time — command denied: ${p.command.slice(0, 200)}`).catch(() => {});
+        `⏱ No approval in time — command denied: ${redactSecrets(p.command).slice(0, 200)}`).catch(() => {});
     }
   }, 15_000).unref?.();
 
