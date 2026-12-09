@@ -6,10 +6,13 @@
 import { writeFileSync, existsSync, rmSync, cpSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT, VERSION, cfg } from "./config";
+import { killTree } from "./procs";
+import { persistentOk } from "./session";
+import { listBgJobs } from "./jobs";
 import {
   addTask, cancelTask, clearSession, countPendingTasks, delFact, getModel, getSession,
   listFacts, messageStats, pendingTasks, recentUploads, searchFacts, searchMessages,
-  setModel,
+  setModel, setModelAuto,
 } from "./db";
 import {
   BRAIN_BUDGET, STYLE_BUDGET, listContacts, listSkills, loadAccess, loadBrain,
@@ -30,7 +33,7 @@ export interface CmdResult {
   handled: boolean;
   reply?: string;
   /** server performs this after the reply is sent */
-  action?: "restart" | "update";
+  action?: "restart" | "update" | "fresh";
 }
 
 export const MODEL_ALIASES: Record<string, string> = {
@@ -72,12 +75,14 @@ export function helpMenu(ctx: CmdCtx): string {
     "",
     "Commands",
     "/help — this menu",
-    `/model [name] — show or switch model (sonnet | opus | haiku | full id)`,
+    "/model [name] — show or switch model (sonnet | opus | haiku | full id | auto)",
     "/new — fresh conversation (clears history, keeps long-term memory)",
     "/status — uptime, model, session, message counts",
     "/search <words> — search everything we ever said (chats + facts)",
     "/history is not needed — ask me directly, I remember via /search + memory",
     "/files — files you've sent me",
+    `/bg <task> — run a long task in the background (chat stays free)${adminNote}`,
+    "/jobs — background tasks currently running",
     "/trigger <when> <task> — schedule me: /trigger +10m check the deploy",
     "/tasks — my pending triggers",
     "/task cancel <id> — cancel a trigger",
@@ -107,7 +112,7 @@ export async function sh(bin: string, args: string[], timeoutMs = 20000): Promis
       cwd: ROOT, stdin: "ignore", stdout: "pipe", stderr: "pipe",
       env: { ...process.env, NO_COLOR: "1" },
     });
-    const timer = setTimeout(() => proc.kill(), timeoutMs);
+    const timer = setTimeout(() => { void killTree(proc.pid, 1500); }, timeoutMs);
     const out = await new Response(proc.stdout).text();
     const err = await new Response(proc.stderr).text();
     const code = await proc.exited;
@@ -311,22 +316,31 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
 
     case "/model": {
       if (!arg) {
+        const pinned = Boolean(getSession(ctx.chatKey)?.model_pinned);
         return {
           handled: true,
           reply: [
-            `Current model: ${getModel(ctx.chatKey)}`,
+            `Current model: ${getModel(ctx.chatKey)}${pinned ? "" : " (auto — chit-chat routes to " + cfg().chatModel + ")"}`,
             "",
             "/model sonnet — balanced, recommended",
             "/model opus — most capable",
             "/model haiku — fastest / cheapest",
+            "/model auto — route automatically: chit-chat cheap, tasks on the main model",
             "/model <full-model-id> — anything `claude` accepts",
           ].join("\n"),
         };
       }
       if (!admin) return { handled: true, reply: ADMIN_ONLY };
+      if (arg.toLowerCase() === "auto") {
+        setModelAuto(ctx.chatKey);
+        return {
+          handled: true,
+          reply: `Auto routing on — short chit-chat goes to ${cfg().chatModel}, tasks stay on ${cfg().claudeModel}.`,
+        };
+      }
       const model = normalizeModel(arg);
       if (!model) {
-        return { handled: true, reply: `Unknown model "${arg}". Try: /model sonnet | opus | haiku` };
+        return { handled: true, reply: `Unknown model "${arg}". Try: /model sonnet | opus | haiku | auto` };
       }
       setModel(ctx.chatKey, model);
       return { handled: true, reply: `Model set to ${model} for this chat.` };
@@ -334,7 +348,11 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
 
     case "/new": case "/clear": {
       clearSession(ctx.chatKey);
-      return { handled: true, reply: "Fresh conversation started — previous history in this chat is cleared (long-term memory stays)." };
+      return {
+        handled: true,
+        reply: "Fresh conversation started — previous history in this chat is cleared (long-term memory stays).",
+        action: "fresh", // server also kills the warm claude process
+      };
     }
 
     case "/status": {
@@ -352,11 +370,13 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
           `claude-chat v${VERSION}`,
           `uptime: ${fmtUptime(Date.now() - ctx.startedAt)}`,
           `model: ${getModel(ctx.chatKey)} (this chat)`,
+          `runtime: ${persistentOk() ? "warm sessions" : "one-shot"}`,
           session?.session_id
             ? `session: active · ${session.turns} turns${session.summary ? " (compacted before)" : ""}`
             : "session: fresh",
           `messages: ${stats.today} today, ${stats.total} total`,
           `triggers: ${tasks} pending`,
+          `background: ${listBgJobs(ctx.chatKey).length} running`,
           `skills: ${listSkills().length} loaded`,
           `memory: USER ${size(brain.user)} · MEMORY ${size(brain.memory)}`,
           ...(brain.warnings.length ? [`warnings: ${brain.warnings.join("; ")}`] : []),

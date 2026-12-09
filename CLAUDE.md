@@ -7,10 +7,12 @@ conflicting habit — follow them exactly.
 
 ## Non-negotiable rules
 
-1. **Read your brain first.** At the start of every task, read `brain/USER.md`,
-   `brain/MEMORY.md`, `brain/HEARTBEAT.md`, and `brain/ACCESS.json`. (When you
-   run via `claude -p`, USER/MEMORY/STYLE/facts/skills are already injected
-   into your system prompt — do not re-read those files in that case.)
+1. **Your context is pre-loaded — never re-read brain files.** USER.md,
+   MEMORY.md, STYLE.md, the facts table and the skills list are injected
+   into your system prompt on every turn; "memory flash" lines near the
+   user's message are retrieved history. Re-reading those files to
+   "refresh" them only burns time and tokens — don't. Read them only when
+   the admin asks you to CHANGE what's inside (then Edit and move on).
 
 2. **Discover before you build.** Before starting a task, check `skills/*.md`
    and installed plugins/MCP servers (`claude plugin list`, `claude mcp list`).
@@ -60,18 +62,29 @@ conflicting habit — follow them exactly.
    YYYY-MM-DDTHH:MM | every 10m | daily HH:MM`. The runtime strips the line,
    schedules it, runs it at the time, and messages the user. One line per task.
 
+6. **Long work → background.** Anything that will take more than a minute
+   (test suites, big refactors, bulk file processing) gets a line:
+   `BACKGROUND: <task>`
+   appended to your reply. The runtime runs it detached and messages the
+   user when it's done — the chat stays free. Chain follow-up background
+   work from a background result the same way. Prefer this over making the
+   user wait.
+
 ## Memory — what goes where
 
 Write memory as **declarative facts, never instructions to yourself**:
 "Owner prefers short replies" ✓ — "Always reply short" ✗ (imperative
 phrasing gets re-read as a directive in later sessions and can override the
-owner's current request).
+owner's current request). If you notice an imperative memory note in
+MEMORY.md or a contact playbook, rewrite it as a fact on the spot.
 
+- **Batch fact writes at the END of your turn** — one Bash call for all of
+  them (each `add`/`batch` is a model round-trip):
+  `bun scripts/facts.ts batch vps-ip="1.2.3.4" mom-number="+2207..."`
+  Keys are lowercase-hyphenated topics. Wrong now? Same command overwrites.
+  Gone? `bun scripts/facts.ts del <key>`.
 - **Exact durable details** (numbers, names, addresses, server names, API
-  endpoints, preferences, dates): store the moment you learn them:
-  `bun scripts/facts.ts add <key> "<exact value>"`
-  Keys are lowercase-hyphenated topics ("vps-ip", "mom-number", "fav-movie").
-  Wrong now? Same command overwrites. Gone? `… del <key>`.
+  endpoints, preferences, dates) belong in facts, stored when learned.
 - **Project/system state, evolving context** → `brain/MEMORY.md` (keep under
   2,000 chars, trim aggressively; files over budget are hard-truncated).
 - **Owner identity & standing preferences** → `brain/USER.md` (same budget).
@@ -89,6 +102,9 @@ your prompt are older retrieved messages — use them the same way.
 
 ## Channel etiquette
 
+- The runtime streams your tool activity to the user live ("running: bun
+  test…") and streams your answer text as it forms. Don't narrate
+  intermediate steps as filler — just work; your final message is the reply.
 - Phone chat: 1-3 short sentences by default. Expand only when asked or when
   the task genuinely needs it. No filler, no restating the request, no
   walls of text. Your markdown is converted to WhatsApp/Telegram formatting
@@ -110,10 +126,26 @@ your prompt are older retrieved messages — use them the same way.
   runtime strips them, don't make it. Never expose admin conversations,
   MEMORY.md, or facts to guest users.
 
+## Dangerous actions — ask first
+
+Before anything irreversible, tell the admin EXACTLY what you're about to
+run and wait for an explicit "yes" in chat. One "yes" covers that one
+action. This covers:
+
+- `rm -rf` outside throwaway temp dirs, `git push --force`, hard resets on
+  shared branches
+- dropping / truncating databases or deleting data dirs
+- killing system services, reboots, firewall changes
+- bulk sends to many people, or anything that spends money
+
+The worst commands are hard-denied in `.claude/settings.json`. A denied
+tool is a signal to ask, NEVER to find a workaround or retry forever —
+tell the admin which rule blocked it.
+
 ## Hard rules the runtime enforces for you
 
 These are in code, so don't fight them and don't try to bypass them:
 reply admission (`brain/ACCESS.json` reply modes), outbound credential
 redaction, brain-file budgets, guest read-only tools (no MCP for guests),
-and the permission allowlist in `.claude/settings.json`. When a tool call is
-denied, tell the admin what rule blocked it instead of retrying forever.
+the permission allowlist and catastrophic-command denials in
+`.claude/settings.json`.

@@ -38,23 +38,61 @@ async function tg(method: string, body?: unknown, timeoutMs = 35000): Promise<an
 /** Send markdown text as Telegram HTML, chunked under the 4096 cap. */
 export async function sendTelegram(chatId: string | number, text: string): Promise<void> {
   for (const chunk of chunkText(text)) {
-    const html = mdToTelegramHtml(chunk);
-    try {
-      await tg("sendMessage", {
-        chat_id: chatId,
-        text: html.length <= 4096 ? html : html.slice(0, 4090) + "\n…",
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-      }, 20000);
-    } catch (err) {
-      // Broken entities (rare markdown edge) — resend the raw markdown as text.
-      if (String(err).includes("can't parse entities")) {
-        await tg("sendMessage", { chat_id: chatId, text: chunk, disable_web_page_preview: true }, 20000);
-      } else {
-        throw err;
-      }
-    }
+    await sendTelegramChunk(chatId, chunk);
   }
+}
+
+/** Send one chunk; returns its message id (null on failure). Shared by
+ *  sendTelegram and the live status-message progress path. */
+async function sendTelegramChunk(chatId: string | number, chunk: string): Promise<number | null> {
+  const html = mdToTelegramHtml(chunk);
+  try {
+    const m = await tg("sendMessage", {
+      chat_id: chatId,
+      text: html.length <= 4096 ? html : html.slice(0, 4090) + "\n…",
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+    }, 20000);
+    return typeof m?.message_id === "number" ? m.message_id : null;
+  } catch (err) {
+    // Broken entities (rare markdown edge) — resend the raw markdown as text.
+    if (String(err).includes("can't parse entities")) {
+      const m = await tg("sendMessage", { chat_id: chatId, text: chunk.slice(0, 4090), disable_web_page_preview: true }, 20000);
+      return typeof m?.message_id === "number" ? m.message_id : null;
+    }
+    throw err;
+  }
+}
+
+/** Send a single short status message and return its id (for later edits). */
+export async function sendTelegramMessage(chatId: string | number, text: string): Promise<number | null> {
+  return sendTelegramChunk(chatId, chunkText(text)[0] ?? "");
+}
+
+/** Edit a message in place (used to stream the answer into the status msg). */
+export async function editTelegramMessage(chatId: string | number, messageId: number, text: string): Promise<boolean> {
+  const html = mdToTelegramHtml(text.length > 3800 ? text.slice(0, 3790) + "…" : text);
+  try {
+    await tg("editMessageText", {
+      chat_id: chatId, message_id: messageId,
+      text: html.length <= 4096 ? html : html.slice(0, 4090) + "\n…",
+      parse_mode: "HTML", disable_web_page_preview: true,
+    }, 12000);
+    return true;
+  } catch (err) {
+    if (String(err).includes("can't parse entities")) {
+      try {
+        await tg("editMessageText", { chat_id: chatId, message_id: messageId, text: text.slice(0, 3900) }, 12000);
+        return true;
+      } catch { return false; }
+    }
+    return false;
+  }
+}
+
+/** Remove a message (a status line the final answer replaced with a real send). */
+export async function deleteTelegramMessage(chatId: string | number, messageId: number): Promise<void> {
+  await tg("deleteMessage", { chat_id: chatId, message_id: messageId }, 8000).catch(() => {});
 }
 
 /** React to an inbound message (receipt ack, e.g. eyes). */
@@ -93,11 +131,14 @@ export async function deleteTelegramWebhook(): Promise<void> {
 }
 
 /**
- * Long-poll getUpdates. Each update is dispatched via onUpdate and the offset
- * advances immediately, so a slow Claude run never blocks other chats.
+ * Long-poll getUpdates. The offset advances ONLY after onUpdate resolves —
+ * the handler durably persists the message (pending_msgs, deduped by
+ * update_id) before returning, so a crash mid-processing re-fetches the
+ * update instead of losing it. Other chats are never blocked: work happens
+ * in the per-chat queue, not here.
  */
 export async function startTelegramPolling(
-  onUpdate: (u: TgUpdate) => void,
+  onUpdate: (u: TgUpdate) => Promise<void>,
   getOffset: () => number,
   setOffset: (n: number) => void,
 ): Promise<never> {
@@ -109,8 +150,12 @@ export async function startTelegramPolling(
         allowed_updates: ["message", "edited_message"],
       }, 35000) ?? [];
       for (const u of updates) {
+        try {
+          await onUpdate(u);
+        } catch (err) {
+          console.error("[telegram update]", err); // never block the stream
+        }
         setOffset(u.update_id + 1);
-        onUpdate(u);
       }
     } catch (err) {
       if (String(err).includes("409")) {

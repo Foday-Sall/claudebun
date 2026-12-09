@@ -6,6 +6,7 @@
  */
 import { cfg } from "./config";
 import { runClaude } from "./claude";
+import { killAllSessions } from "./session";
 import { closeDb, getSession, setSession } from "./db";
 import { startServer } from "./server";
 import { runHeartbeat } from "./heartbeat";
@@ -54,7 +55,7 @@ async function main(): Promise<void> {
     const { getMeta, setMeta } = await import("./db");
     const readOffset = () => parseInt(getMeta("tg_offset") ?? "0", 10) || 0;
     const writeOffset = (n: number) => setMeta("tg_offset", String(n));
-    startTelegramPolling((u) => void server.handleTelegramUpdate(u), readOffset, writeOffset)
+    startTelegramPolling((u) => server.handleTelegramUpdate(u), readOffset, writeOffset)
       .then(() => process.exit(0))
       .catch((err) => { console.error("[telegram polling] crashed:", err); process.exit(1); });
     console.log("telegram: polling getUpdates");
@@ -69,8 +70,8 @@ async function main(): Promise<void> {
     console.log("telegram: TELEGRAM_BOT_TOKEN not set — WhatsApp/web only");
   }
 
-  process.on("SIGINT", () => { server.stop(); closeDb(); process.exit(0); });
-  process.on("SIGTERM", () => { server.stop(); closeDb(); process.exit(0); });
+  process.on("SIGINT", () => { server.stop(); killAllSessions(); closeDb(); process.exit(0); });
+  process.on("SIGTERM", () => { server.stop(); killAllSessions(); closeDb(); process.exit(0); });
 }
 
 main().catch((err) => {

@@ -50,9 +50,11 @@ export async function markWhatsAppRead(messageId: string, phone: string): Promis
   if (!r.ok) throw new Error(`gowa read ${r.status}`);
 }
 
-/** Show/hide the "typing…" presence while Claude works. */
+/** Show/hide the "typing…" presence while Claude works. Short timeout and
+ *  always fire-and-forget at the call site — a stalled GOWA must never delay
+ *  an actual reply. */
 export async function waTyping(phone: string, on: boolean): Promise<void> {
-  await gowa("/send/chat-presence", { phone, action: on ? "start" : "stop" }).catch(() => {});
+  await gowa("/send/chat-presence", { phone, action: on ? "start" : "stop" }, 4000).catch(() => {});
 }
 
 export async function gowaConnected(): Promise<boolean> {

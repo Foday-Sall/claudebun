@@ -147,28 +147,38 @@ export function humanDelay(at: number, now = Date.now()): string {
 // ------------------------------------------------------------ marker protocol --
 
 export interface Extracted {
-  /** reply text with all SCHEDULE lines removed */
+  /** reply text with all SCHEDULE/BACKGROUND lines removed */
   text: string;
   schedules: { when: When; prompt: string }[];
   /** unparseable "when" strings (report back to the user) */
   bad: string[];
+  /** `BACKGROUND: <task>` lines — long work the runtime detaches for the agent */
+  background: string[];
 }
 
 const MARKER = /^[ \t]*SCHEDULE:?[ \t]+(.+?)[ \t]*::[ \t]*(.+)$/gim;
+const BG_MARKER = /^[ \t]*BACKGROUND:?[ \t]+(.+)$/gim;
 
-/** Pull `SCHEDULE: <when> :: <prompt>` lines out of a Claude reply. */
+/** Pull `SCHEDULE: <when> :: <prompt>` and `BACKGROUND: <task>` lines out of a Claude reply. */
 export function extractSchedules(reply: string, now = Date.now()): Extracted {
   const schedules: Extracted["schedules"] = [];
   const bad: string[] = [];
-  const text = reply.replace(MARKER, (_m, when: string, prompt: string) => {
-    const w = parseWhen(when, now);
-    if (w) schedules.push({ when: w, prompt: prompt.trim() });
-    else bad.push(when.trim());
-    return "";
-  })
+  const background: string[] = [];
+  const text = reply
+    .replace(MARKER, (_m, when: string, prompt: string) => {
+      const w = parseWhen(when, now);
+      if (w) schedules.push({ when: w, prompt: prompt.trim() });
+      else bad.push(when.trim());
+      return "";
+    })
+    .replace(BG_MARKER, (_m, task: string) => {
+      const t = task.trim();
+      if (t) background.push(t);
+      return "";
+    })
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return { text, schedules, bad };
+  return { text, schedules, bad, background };
 }
 
 /** Fire-loop: poll interval for due tasks. */

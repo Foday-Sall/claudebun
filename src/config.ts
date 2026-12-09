@@ -37,6 +37,21 @@ export interface Config {
   claudeModel: string;
   claudeTimeoutMs: number;
   claudeMaxTurns: number;
+  /** One long-lived claude process per chat (stream-json) instead of a cold
+   *  start per message. Auto-falls back to one-shot if the CLI can't do it. */
+  claudePersistent: boolean;
+  /** Kill warm idle sessions after this much inactivity (ms). */
+  sessionIdleMs: number;
+  /** Auto-route short chit-chat to chatModel with a low thinking budget. */
+  autoModel: boolean;
+  chatModel: string;
+  chatThinkingTokens: number;
+  /** Live progress updates while the agent works. */
+  progressUpdates: boolean;
+  progressDelayMs: number;
+  progressEveryMs: number;
+  /** Telegram: stream the answer into one message via edits. */
+  telegramStream: boolean;
   dataDir: string;
   uploadsDir: string;
   brainDir: string;
@@ -71,6 +86,15 @@ export function cfg(): Config {
     claudeModel: env.CLAUDE_MODEL ?? "sonnet",
     claudeTimeoutMs: parseInt(env.CLAUDE_TIMEOUT_MS ?? "600000", 10) || 600000,
     claudeMaxTurns: parseInt(env.CLAUDE_MAX_TURNS ?? "40", 10) || 40,
+    claudePersistent: env.CLAUDE_PERSISTENT !== "0",
+    sessionIdleMs: parseInt(env.CLAUDE_SESSION_IDLE_MS ?? "600000", 10) || 600000,
+    autoModel: env.AUTO_MODEL !== "0",
+    chatModel: env.CHAT_MODEL ?? "haiku",
+    chatThinkingTokens: parseInt(env.CHAT_THINKING_TOKENS ?? "4000", 10) || 0,
+    progressUpdates: env.PROGRESS_UPDATES !== "0",
+    progressDelayMs: parseInt(env.PROGRESS_DELAY_MS ?? "6000", 10) || 6000,
+    progressEveryMs: parseInt(env.PROGRESS_EVERY_MS ?? "60000", 10) || 60000,
+    telegramStream: env.TELEGRAM_STREAM !== "0",
     dataDir: p(ROOT, env.DATA_DIR, "data"),
     uploadsDir: p(ROOT, env.UPLOADS_DIR, "uploads"),
     brainDir: p(ROOT, env.BRAIN_DIR, "brain"),
@@ -79,4 +103,4 @@ export function cfg(): Config {
   };
 }
 
-export const VERSION = "1.3.0";
+export const VERSION = "1.4.0";

@@ -5,13 +5,17 @@
  */
 import { ROOT, cfg } from "./config";
 import { buildContext, type Role } from "./memory";
+import { killTree, spawnTree } from "./procs";
 
 export interface ClaudeTurn {
   prompt: string;
   role: Role;
   sessionId?: string | null;
   model?: string;
-  /** Extra system-prompt lines (e.g. event-notification rules). */
+  /** Cap thinking tokens for this turn (chat/small replies: 4000). */
+  thinkingTokens?: number;
+  /** Volatile per-message context (recall, contact playbook…) — prepended to
+   *  the prompt envelope so it never busts the system-prompt cache. */
   systemExtra?: string;
 }
 
@@ -32,7 +36,7 @@ export const TOOLS_ADMIN =
   process.env.CLAUDE_ADMIN_TOOLS ?? "Read,Edit,Write,Bash,mcp__github-pat,mcp__github-pat__*";
 /** Guests get no tools at all: the data dir (SQLite, facts) and .env must stay unreadable to them. */
 export const TOOLS_GUEST = "";
-const GUEST_DENY = "Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,mcp__*";
+export const GUEST_DENY = "Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,mcp__*";
 
 export function buildClaudeArgs(t: ClaudeTurn): string[] {
   const c = cfg();
@@ -42,10 +46,11 @@ export function buildClaudeArgs(t: ClaudeTurn): string[] {
     "--verbose",
     "--model", t.model ?? c.claudeModel,
     "--max-turns", String(c.claudeMaxTurns),
+    ...(t.thinkingTokens ? ["--max-thinking-tokens", String(t.thinkingTokens)] : []),
     ...(t.role === "admin"
       ? ["--allowedTools", TOOLS_ADMIN]
       : [`--tools=${TOOLS_GUEST}`, `--disallowedTools=${GUEST_DENY}`]),
-    "--append-system-prompt", buildContext(t.role) + (t.systemExtra ? `\n\n${t.systemExtra}` : ""),
+    "--append-system-prompt", buildContext(t.role),
     ...(t.sessionId ? ["--resume", t.sessionId] : []),
     t.prompt,
   ];
@@ -59,11 +64,16 @@ const RESUME_ERRORS = [
 
 export async function runClaude(t: ClaudeTurn): Promise<ClaudeResult> {
   const c = cfg();
-  const args = buildClaudeArgs(t);
+  // Volatile context rides in the prompt envelope (keeps the cached system
+  // prompt stable across messages) — same shape the persistent path uses.
+  const prompt = t.systemExtra?.trim()
+    ? t.systemExtra.trim() + "\n\n---\n\n" + t.prompt
+    : t.prompt;
+  const args = buildClaudeArgs({ ...t, systemExtra: undefined, prompt });
   const first = await spawn(c.claudeBin, args, t.role);
   // A stale/resumed-away session id: retry once with a fresh session.
   if (first.code !== 0 && RESUME_ERRORS.some((e) => first.stderr.includes(e) || first.stdout.includes(e))) {
-    const retry = await spawn(c.claudeBin, buildClaudeArgs({ ...t, sessionId: null }), t.role);
+    const retry = await spawn(c.claudeBin, buildClaudeArgs({ ...t, systemExtra: undefined, prompt, sessionId: null }), t.role);
     return parseClaudeOutput(retry.stdout, retry.code, retry.stderr);
   }
   return parseClaudeOutput(first.stdout, first.code, first.stderr);
@@ -105,21 +115,26 @@ function scrubbedEnv(): Record<string, string> {
   return out;
 }
 
+/** Spawn environment for a role (shared by one-shot and persistent paths). */
+export function envFor(role: Role): Record<string, string> {
+  return { ...(role === "admin" ? process.env : scrubbedEnv()), NO_COLOR: "1", TERM: "dumb" };
+}
+
 function spawn(bin: string, args: string[], role: Role) {
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     const c = cfg();
-    const proc = Bun.spawn([bin, ...args], {
+    const proc = spawnTree([bin, ...args], {
       cwd: ROOT,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...(role === "admin" ? process.env : scrubbedEnv()), NO_COLOR: "1", TERM: "dumb" },
+      env: envFor(role),
     });
     // Drain both pipes concurrently so big outputs never deadlock the pipe.
     const stdout = new Response(proc.stdout).text();
     const stderr = new Response(proc.stderr).text();
-    const timer = setTimeout(() => proc.kill(), c.claudeTimeoutMs);
-    proc.exited.then(async (code) => {
+    const timer = setTimeout(() => { void killTree(proc.pid, 2000); }, c.claudeTimeoutMs);
+    proc.exited.then(async (code: number) => {
       clearTimeout(timer);
       resolve({ code, stdout: await stdout, stderr: await stderr });
     }).catch(async () => {
@@ -127,4 +142,24 @@ function spawn(bin: string, args: string[], role: Role) {
       resolve({ code: 1, stdout: await stdout, stderr: await stderr });
     });
   });
+}
+
+/**
+ * Cheap chit-chat classifier for auto model routing: short, no attachments,
+ * no code block, no URLs, no task verbs. "ok cool" → haiku;
+ * "check the deploy" stays on the main model.
+ */
+const TASKY_RE = new RegExp(
+  "\\b(do|does|did|fix|fixing|build|building|make|create|write|edit|update|upgrade|install|uninstall|" +
+    "deploy|check|verify|run|exec|execute|test|search|find|look|read|open|view|delete|remove|restart|" +
+    "reboot|commit|push|pull|merge|branch|clone|schedule|remind|download|upload|send|set|change|add|" +
+    "kill|stop|start|monitor|watch|analyze|analyse|review|refactor|implement|migrate|backup|restore|" +
+    "debug|investigate|why|how do|how to|error|fail|broken|crash)\\b", "i");
+
+export function isChitChat(text: string, hasAttachments: boolean): boolean {
+  if (hasAttachments) return false;
+  const t = text.trim();
+  if (!t || t.length > 200) return false;
+  if (t.startsWith("/") || t.includes("```") || /https?:\/\//.test(t)) return false;
+  return !TASKY_RE.test(t);
 }

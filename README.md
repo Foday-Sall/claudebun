@@ -30,6 +30,11 @@ files you send it, reads them, and never forgets.
 
 | | |
 |---|---|
+| ⚡ **Warm sessions** | One long-lived `claude` process per chat (stream-json) — no cold start per message, warm prompt cache, follow-ups written mid-task are injected into the running turn. Falls back to one-shot if the CLI can't |
+| 📡 **Live progress** | The agent's tool activity streams to your chat ("… running: bun test") and on Telegram the answer streams into the message as it forms |
+| 🛠 **Background jobs** | `/bg <task>` or the agent's own `BACKGROUND:` marker — long work runs detached with its own session, you get a ping when it's done, the chat stays free |
+| 🧭 **Auto model routing** | Short chit-chat rides the cheap fast model with a low thinking budget; tasks keep the main model. `/model` pins, `/model auto` unpins |
+| 📬 **Durable intake** | Accepted messages are persisted before ack; a restart (crash, `/update`, watchdog) replays the queue — Telegram's offset advances only after the update is safely stored |
 | 💬 **Two channels, one brain** | WhatsApp (via GOWA) + Telegram, same agent, same memory |
 | 🔑 **No-QR WhatsApp pairing** | `bash scripts/pair.sh <number>` → get a code → type it into WhatsApp. Done |
 | 🧠 **It remembers everything** | Every message ever sent/received is in SQLite with a full-text (FTS5) index, plus an exact **facts** table (numbers, names, configs). Ask "what did we say about X last month" — it searches and answers |
@@ -76,18 +81,19 @@ Then just message the bot on WhatsApp or Telegram. That's the whole setup.
 
 ```
 WhatsApp ⇄ GOWA (docker) ──webhook──►┐
-                                      ├──► Bun server (:4000) ──► claude -p (resumed session)
-Telegram ⇄ Bot API ──poll/webhook───►┘        │
+                                      ├──► Bun server (:4000) ──► warm claude session per chat (stream-json)
+Telegram ⇄ Bot API ──poll/webhook───►┘        │                        └─ one-shot fallback (--resume)
                                               ├─ brain/    ACCESS.json (roles + reply mode) hot-reloaded
                                               │            USER / MEMORY / HEARTBEAT / STYLE
                                               │            contacts/<id>.md per-sender playbooks
                                               ├─ skills/   drop a .md file = new skill, instantly
                                               ├─ guard     outbound credential redaction
                                               ├─ scheduler SCHEDULE markers + /trigger → timed tasks
+                                              ├─ jobs      /bg + BACKGROUND markers → detached long runs
                                               ├─ github    .mcp.json (github-pat MCP) + .claude/settings.json allowlist
                                               ├─ docs/     gowa-api.md — vendored WhatsApp bridge API reference
-                                              ├─ data/     SQLite: messages (FTS5), facts, tasks,
-                                              │            uploads, sessions w/ auto-compacted summaries
+                                              ├─ data/     SQLite: messages (FTS5), facts, tasks, sessions
+                                              │            (auto-compacted), durable pending intake
                                               └─ uploads/  files from chats, day folders, indexed
 ```
 
@@ -98,7 +104,7 @@ Everything is also a normal conversation — commands are just shortcuts.
 | Command | What it does |
 |---|---|
 | `/help` | the full menu |
-| `/model sonnet\|opus\|haiku` | switch model per chat |
+| `/model sonnet\|opus\|haiku\|auto` | switch model per chat (`auto` = route chit-chat to the fast model) |
 | `/new` | fresh conversation (long-term memory stays) |
 | `/status` | uptime, model, session turns, message counts, pending triggers |
 | `/search <words>` | deep search: exact facts + every message we ever said |
@@ -106,6 +112,8 @@ Everything is also a normal conversation — commands are just shortcuts.
 | `/trigger +10m <task>` | schedule anything: `+30s +5m +2h 15:30 tomorrow 09:00 daily 09:00 every 10m` |
 | `/tasks` · `/task cancel <id>` | list / cancel triggers |
 | `/compact` | summarize this conversation now |
+| `/bg <task>` (admin) | run a long task in the background — progress ping + result message, chat stays free |
+| `/jobs` | background tasks currently running |
 | `/replymode whitelist\|all\|mute` (admin) | who the agent replies to (code-enforced) |
 | `/style <rule>` · `/style clear` | standing reply-style rules — injected into every reply |
 | `/contacts [remove <id>]` | per-person playbooks (how it treats each contact) |
@@ -157,12 +165,35 @@ that matters is **also enforced in code**:
 - **Credential redaction** (`src/guard.ts`): token-shaped strings
   (GitHub/OpenAI/AWS/… keys) and `.env` secret values are stripped from every
   outbound message — model replies, command output, heartbeat alerts.
+- **Destructive actions**: CLAUDE.md makes the agent propose and wait for an
+  explicit "yes" in chat before anything irreversible (`rm -rf`, force pushes,
+  DB drops, bulk sends, money). The worst commands (`rm -rf /`, `mkfs`, `dd`,
+  `shutdown`, fork bombs…) are **hard-denied** in `.claude/settings.json`, so
+  not even a prompt-injected reply can run them.
 - **Context budgets**: brain files over budget are truncated at load; the
   facts snapshot is char-capped — the prompt can never silently grow.
 - **Privacy tiers**: guests get USER.md + STYLE.md + skills, never MEMORY.md
   or the facts table; recall is per-chat.
 - **Input hardening**: command paths are traversal-safe; FTS queries are
   phrase-quoted so user input is never parsed as FTS5 operators.
+- **Process hygiene**: timeouts kill the whole process tree (a /proc walk
+  plus process groups — orphaned `bun`/`curl` children are a thing of the
+  past); accepted messages are persisted before ack and replayed on boot.
+
+### Hardening the box itself (recommended)
+
+1. **Dedicated non-root user** — run the agent as its own Linux user without
+   sudo so a runaway Bash call can't touch the rest of the VPS:
+   ```bash
+   sudo useradd -m -s /bin/bash claude && sudo su - claude
+   git clone https://github.com/Foday-Sall/claudebun.git && cd claudebun && bash scripts/install.sh
+   # (re-login claude CLI once as that user, and re-pair WhatsApp)
+   ```
+2. **Fine-grained GitHub token** — `GITHUB_PAT` should be a fine-grained PAT
+   scoped to only the repos the agent needs, not a classic token with full
+   account access.
+3. **Never paste live tokens in chats** — the redaction guard catches common
+   shapes, but the right fix is rotating any token that leaked.
 
 ## The brain/ directory
 
@@ -187,7 +218,7 @@ in chat; no restart either way.
 ```
 ├── CLAUDE.md               # agent constitution (brain first, self-manage, facts, recall, guardrails)
 ├── .mcp.json               # github-pat MCP server (token via GITHUB_PAT, never committed)
-├── .claude/settings.json   # headless permission allowlist + secret-read denials
+├── .claude/settings.json   # headless permission allowlist + secret-read & catastrophic-command denials
 ├── brain/                  # live agent state — gitignored; *.example.* templates committed
 │   ├── ACCESS.json         # roles + reply mode (hot-reloaded)
 │   ├── USER.md MEMORY.md HEARTBEAT.md STYLE.md
@@ -197,11 +228,14 @@ in chat; no restart either way.
 │   └── gowa-api.md         # vendored GOWA/WhatsApp REST API reference the agent reads
 ├── src/
 │   ├── index.ts            # entry: server | --cli "msg" | --heartbeat
-│   ├── server.ts           # Bun.serve + pipeline (admission gate, queue, typing, recall, compaction, triggers)
-│   ├── scheduler.ts        # SCHEDULE marker protocol + "when" parser (TZ-aware)
-│   ├── claude.ts           # claude -p wrapper (admins: Read,Edit,Write,Bash + github-pat MCP; guests: read-only)
+│   ├── server.ts           # Bun.serve + pipeline (durable intake, queue, progress, triggers, bg jobs)
+│   ├── session.ts          # warm claude sessions: stream-json in/out, injection, timeout, idle reap
+│   ├── scheduler.ts        # SCHEDULE/BACKGROUND marker protocol + "when" parser (TZ-aware)
+│   ├── claude.ts           # one-shot claude -p wrapper + model routing heuristics
+│   ├── jobs.ts             # background jobs (/bg + BACKGROUND markers, own session chain)
+│   ├── procs.ts            # process-tree control (spawnTree + killTree)
 │   ├── memory.ts           # brain loading, reply modes, contacts, FTS recall, context builder
-│   ├── db.ts               # bun:sqlite: messages+FTS5, facts, sessions, tasks, uploads
+│   ├── db.ts               # bun:sqlite: messages+FTS5, facts, sessions, tasks, uploads, pending intake
 │   ├── commands.ts         # every /command, role-gated
 │   ├── guard.ts            # outbound credential redaction
 │   ├── format.ts           # markdown → Telegram HTML / WhatsApp markup + 4096 chunking
@@ -220,8 +254,11 @@ Copy `.env.example` → `.env`. The important ones:
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | from @BotFather |
 | `GOWA_BASIC_AUTH_PASSWORD` | password for the WhatsApp bridge API |
-| `GITHUB_PAT` | GitHub token for the `github-pat` MCP server (see below) |
+| `GITHUB_PAT` | GitHub token for the `github-pat` MCP server (fine-grained!) |
 | `CLAUDE_BIN` / `CLAUDE_MODEL` | path to `claude` / default model |
+| `CLAUDE_PERSISTENT` / `CLAUDE_SESSION_IDLE_MS` | warm sessions per chat (on) / idle reap (10 min) |
+| `AUTO_MODEL` / `CHAT_MODEL` / `CHAT_THINKING_TOKENS` | chit-chat routing to a cheap fast model |
+| `PROGRESS_UPDATES` / `PROGRESS_DELAY_MS` / `TELEGRAM_STREAM` | live progress messages + streamed answers |
 | `COMPACT_AFTER_TURNS` | when to compact sessions (default 30) |
 | `TZ` | timezone for triggers and scheduling |
 | `HEARTBEAT_INTERVAL_MIN` | self-check cadence (cron) |

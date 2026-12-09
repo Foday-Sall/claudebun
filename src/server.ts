@@ -1,18 +1,23 @@
 /**
  * server.ts — Bun.serve HTTP layer + message pipeline.
  * Routes: POST /webhook/whatsapp (GOWA), POST /webhook/telegram, GET /health.
- * Inbound events are validated, acknowledged instantly, then processed
- * through a per-chat queue: slash command OR claude -p (resumed session) →
- * formatted reply. Blue ticks + typing fire along the way; SCHEDULE markers
- * become timed triggers; long sessions compact themselves into summaries.
+ * Inbound events are validated, acknowledged instantly, DURABLY queued
+ * (pending_msgs — restarts no longer drop messages), then processed through
+ * a per-chat pipeline: slash command OR the chat's warm claude session →
+ * formatted reply with live progress. SCHEDULE markers become timed
+ * triggers; BACKGROUND markers and /bg start detached jobs; long sessions
+ * compact themselves into summaries (off the queue's critical path).
  */
 import { timingSafeEqual } from "node:crypto";
 import { cfg, VERSION } from "./config";
 import { handleCommand, sh, type CmdCtx } from "./commands";
-import { runClaude, type ClaudeTurn } from "./claude";
+import { isChitChat, runClaude, type ClaudeTurn } from "./claude";
+import { busyMs, runTurn, stop as stopSession, type TurnEvents } from "./session";
+import { listBgJobs, startBgJob, startBgJobDurable, type BgDeps } from "./jobs";
 import {
-  addTask, countPendingTasks, dueTasks, finishTask, getModel, getSession,
-  logMessage, recordUpload, recentMessages, recentUploads, setSession, setSummary,
+  addPending, addTask, countPendingTasks, dueTasks, finishTask, getModel, getSession,
+  loadPending, logMessage, markPendingDone, purgePending, recordUpload, recentMessages,
+  recentUploads, setSession, setSummary,
 } from "./db";
 import {
   admitSender, classifySender, contactProfile, formatRecall, rateLimitStranger,
@@ -20,10 +25,17 @@ import {
 } from "./memory";
 import { extractSchedules, SCHEDULER_TICK_MS } from "./scheduler";
 import { redactSecrets } from "./guard";
-import { reactTelegram, sendTelegram, telegramTyping, downloadTelegramFile, type TgUpdate } from "./channels/telegram";
+import {
+  deleteTelegramMessage, editTelegramMessage, reactTelegram, sendTelegram,
+  sendTelegramMessage, telegramTyping, downloadTelegramFile, type TgUpdate,
+} from "./channels/telegram";
 import { markWhatsAppRead, saveWhatsAppMedia, sendWhatsApp, waTyping } from "./channels/whatsapp";
 
 const MAX_BODY = 1_000_000;
+/** A follow-up written to a chat whose turn has run this long skips the queue
+ *  and goes straight into the busy session (the CLI queues it mid-task) —
+ *  a correction reaches the running turn instead of waiting behind it. */
+const INJECT_AFTER_MS = 15_000;
 
 /** Constant-time string compare so webhook secrets can't be guessed by timing. */
 function safeEq(a: string, b: string): boolean {
@@ -40,6 +52,8 @@ async function readJsonCapped(req: Request): Promise<any> {
 
 export interface Deps {
   run: (t: ClaudeTurn) => Promise<{ text: string; sessionId: string | null; error?: string }>;
+  /** Persistent-session turn (progress + busy-injection). Falls back to run. */
+  turn: (chatKey: string, t: ClaudeTurn, ev: TurnEvents) => Promise<{ text: string; sessionId: string | null; error?: string }>;
   sendWA: (phone: string, text: string) => Promise<void>;
   sendTG: (chatId: string, text: string) => Promise<void>;
   startedAt: number;
@@ -74,14 +88,22 @@ const NOREPLY = "NOREPLY";
 export function startServer(deps: Partial<Deps> = {}) {
   const d: Deps = {
     run: deps.run ?? runClaude,
+    turn: deps.turn ?? ((chatKey, t, ev) => runTurn(chatKey, t, ev, d.run ?? runClaude)),
     sendWA: deps.sendWA ?? sendWhatsApp,
     sendTG: deps.sendTG ?? sendTelegram,
     startedAt: deps.startedAt ?? Date.now(),
     compactAfterTurns: deps.compactAfterTurns ??
       (parseInt(process.env.COMPACT_AFTER_TURNS ?? "30", 10) || 30),
   };
+  const bgDeps: BgDeps = {
+    run: d.run,
+    send: (channel, chatId, text) =>
+      channel === "whatsapp" ? d.sendWA(chatId, text) : d.sendTG(chatId, text),
+  };
 
   // ---- per-chat serial queue ------------------------------------------------
+  // Durable: the pending row is marked done when the work settles, so a
+  // restart replays exactly what was still queued (see boot replay below).
   const tails = new Map<string, Promise<unknown>>();
   const inflight = new Set<Promise<unknown>>();
   function track(p: Promise<unknown>): void {
@@ -89,12 +111,13 @@ export function startServer(deps: Partial<Deps> = {}) {
     t.catch(() => {}); // never let a floating rejection crash the process
     inflight.add(t);
   }
-  function enqueue(chatKey: string, fn: () => Promise<void>): void {
+  function enqueue(chatKey: string, fn: () => Promise<void>, pendingId?: number): void {
     const prev = tails.get(chatKey) ?? Promise.resolve();
     const p = prev
       .catch(() => {})
       .then(fn)
-      .catch((err) => console.error(`[queue ${chatKey}]`, err));
+      .catch((err) => console.error(`[queue ${chatKey}]`, err))
+      .finally(() => { if (pendingId != null) markPendingDone(pendingId); });
     const t = p.finally(() => {
       inflight.delete(t);
       if (tails.get(chatKey) === p) tails.delete(chatKey);
@@ -104,7 +127,89 @@ export function startServer(deps: Partial<Deps> = {}) {
   }
   const idle = () => Promise.allSettled([...inflight]);
 
+  /** Queue for serial handling — or, when the chat's session is mid-turn on
+   *  something long, write the message straight into that session (the CLI
+   *  queues it itself): a "wait, do X instead" reaches the running turn. */
+  function admitToPipeline(chatKey: string, inb: Inbound, pendingId: number, isEdit: boolean): void {
+    const busy = busyMs(chatKey);
+    const inject = !isEdit && busy != null && busy > INJECT_AFTER_MS
+      && !inb.scheduledPrompt && !inb.noReply && !inb.text.startsWith("/")
+      && inb.text.length <= 500;
+    if (inject) {
+      track(deliver(inb).finally(() => markPendingDone(pendingId)));
+    } else {
+      enqueue(chatKey, () => deliver(inb), pendingId);
+    }
+  }
+
   // ---- shared pipeline -------------------------------------------------------
+  const compacting = new Set<string>();
+
+  /** Live progress for one turn: Telegram gets a status message that shows
+   *  tool activity, streams the forming answer, and becomes the final reply;
+   *  WhatsApp gets occasional one-line pings (it can't edit messages). */
+  function makeProgress(inb: Inbound) {
+    const c = cfg();
+    const finishPlain = async (finalText: string, send: (t: string) => Promise<void>) => {
+      await send(finalText);
+    };
+    if (!c.progressUpdates || inb.noReply) {
+      return { step: () => {}, partial: () => {}, finish: finishPlain, close: () => {} };
+    }
+    const isTg = inb.channel === "telegram" && c.telegramStream;
+    let lastLine = "";
+    let statusId: number | null = null;
+    let lastEdit = 0;
+    let edits = 0;
+    let waSent = 0;
+    let waLastAt = 0;
+    let done = false;
+    const statusTimer: Timer | null = isTg
+      ? setTimeout(async () => {
+        try { statusId = await sendTelegramMessage(inb.chatId, "…"); } catch { statusId = null; }
+      }, c.progressDelayMs)
+      : null;
+    async function editStatus(text: string): Promise<boolean> {
+      if (!isTg || statusId == null || done) return false;
+      const now = Date.now();
+      if (now - lastEdit < 2500 || edits >= 40) return false;
+      lastEdit = now; edits++;
+      return editTelegramMessage(inb.chatId, statusId, text);
+    }
+    return {
+      step(line: string) {
+        if (done || !line) return;
+        lastLine = line;
+        if (isTg) void editStatus("… " + line);
+        else {
+          const now = Date.now();
+          if (waSent < 2 && (now - waLastAt > c.progressEveryMs || !waLastAt)) {
+            waLastAt = now; waSent++;
+            void d.sendWA(inb.chatId, "…" + line).catch(() => {});
+          }
+        }
+      },
+      partial(text: string) {
+        if (done || !isTg) return;
+        const tail = text.length > 320 ? "…" + text.slice(-320) : text;
+        void editStatus((lastLine ? lastLine + "\n" : "") + tail);
+      },
+      async finish(finalText: string, send: (t: string) => Promise<void>) {
+        done = true;
+        if (statusTimer) clearTimeout(statusTimer);
+        if (!isTg || statusId == null) { await send(finalText); return; }
+        // Short answers stream into the status message itself — it IS the reply.
+        if (finalText.length <= 3500 && await editTelegramMessage(inb.chatId, statusId, finalText)) return;
+        await send(finalText);
+        void deleteTelegramMessage(inb.chatId, statusId);
+      },
+      close() {
+        done = true;
+        if (statusTimer) clearTimeout(statusTimer);
+      },
+    };
+  }
+
   async function deliver(inb: Inbound): Promise<void> {
     const chatKey = `${inb.channel}:${inb.chatId}`;
     const ctx: CmdCtx = {
@@ -114,6 +219,35 @@ export function startServer(deps: Partial<Deps> = {}) {
 
     // Slash commands are answered in-channel without touching Claude.
     if (!inb.noReply && !inb.scheduledPrompt && inb.text.startsWith("/")) {
+      // /bg and /jobs need server scope (background jobs) — intercept here.
+      if (inb.role === "admin" && /^\/bg(\s|$)/.test(inb.text)) {
+        const task = inb.text.slice(3).trim();
+        logMessage(inb.channel, inb.chatId, inb.senderName, inb.role, "in", inb.text);
+        if (!task) {
+          await send(inb, "Usage: /bg <task> — run it in the background; our chat stays free.");
+          return;
+        }
+        const { started } = startBgJobDurable(bgDeps, chatKey, {
+          channel: inb.channel, chatId: inb.chatId, role: inb.role, prompt: task,
+        });
+        const reply = started
+          ? `🛠 Running in the background: ${task.slice(0, 80)}${task.length > 80 ? "…" : ""}\nI'll message you when it's done — keep chatting in the meantime.`
+          : "Two background jobs are already running here — wait for one to finish.";
+        await send(inb, reply);
+        logMessage(inb.channel, inb.chatId, "agent", inb.role, "out", reply);
+        return;
+      }
+      if (inb.role === "admin" && inb.text.trim() === "/jobs") {
+        logMessage(inb.channel, inb.chatId, inb.senderName, inb.role, "in", inb.text);
+        const jobs = listBgJobs(chatKey);
+        const reply = jobs.length
+          ? ["Running in the background:", ...jobs.map((j, i) =>
+            `${i + 1}. ${j.prompt.slice(0, 70)} — ${Math.round((Date.now() - j.startedAt) / 1000)}s`)].join("\n")
+          : "Nothing running in the background. Start one: /bg <task>";
+        await send(inb, reply);
+        logMessage(inb.channel, inb.chatId, "agent", inb.role, "out", reply);
+        return;
+      }
       const cmd = await handleCommand(inb.text, ctx);
       if (cmd.handled) {
         logMessage(inb.channel, inb.chatId, inb.senderName, inb.role, "in", inb.text);
@@ -129,6 +263,8 @@ export function startServer(deps: Partial<Deps> = {}) {
           setTimeout(() => process.exit(0), 1200); // watchdog respawns us
         } else if (cmd.action === "update") {
           track(runSelfUpdate());
+        } else if (cmd.action === "fresh") {
+          stopSession(chatKey); // kill the warm process so /new really starts fresh
         }
         return;
       }
@@ -136,11 +272,13 @@ export function startServer(deps: Partial<Deps> = {}) {
 
     logMessage(inb.channel, inb.chatId, inb.senderName, inb.role, "in", inb.text);
 
-    // Typing indicator while Claude thinks.
+    // Typing indicator while Claude works — never awaited (a stalled GOWA
+    // must not delay the actual reply).
     let typing: { stop: () => void } | null = null;
-    if (inb.channel === "whatsapp") await waTyping(inb.chatId, true);
+    if (inb.channel === "whatsapp") void waTyping(inb.chatId, true);
     else typing = telegramTyping(inb.chatId);
 
+    const prog = makeProgress(inb);
     try {
       const session = getSession(chatKey);
 
@@ -176,20 +314,33 @@ export function startServer(deps: Partial<Deps> = {}) {
         systemParts.push(`Event notifications may need no answer. If nothing is warranted, reply with exactly: ${NOREPLY}`);
       }
 
-      const result = await d.run({
-        prompt: buildPrompt(inb),
+      // ---- model routing: cheap + fast for short chit-chat ------------------
+      // Only when the model wasn't pinned with /model and no session is warm
+      // (swapping models cycles the process — keep warm sessions warm).
+      let model = getModel(chatKey);
+      let thinkingTokens: number | undefined;
+      const c = cfg();
+      if (c.autoModel && !inb.scheduledPrompt
+        && !session?.model_pinned && busyMs(chatKey) == null
+        && isChitChat(inb.text, inb.attachments.length > 0)) {
+        model = c.chatModel;
+        thinkingTokens = c.chatThinkingTokens;
+      }
+
+      const result = await d.turn(chatKey, {
+        prompt: buildPrompt(inb, systemParts.join("\n\n") || undefined),
         role: inb.role,
-        model: getModel(chatKey),
+        model,
+        thinkingTokens,
         sessionId: session?.session_id ?? null,
-        systemExtra: systemParts.join("\n\n") || undefined,
-      });
+      }, { onProgress: prog.step, onPartial: prog.partial });
       if (result.sessionId || session?.session_id) {
         setSession(chatKey, result.sessionId ?? session?.session_id ?? null,
           session?.model ?? cfg().claudeModel,
           (session?.turns ?? 0) + 1, session?.summary ?? "");
       }
 
-      // ---- SCHEDULE markers → timed triggers --------------------------------
+      // ---- SCHEDULE/BACKGROUND markers → timed triggers / detached jobs -----
       const extracted = extractSchedules(
         result.error && !result.text ? "" : result.text,
       );
@@ -197,13 +348,14 @@ export function startServer(deps: Partial<Deps> = {}) {
       if (inb.role !== "admin" || inb.scheduledPrompt) {
         extracted.schedules.length = 0;
         extracted.bad.length = 0;
+        extracted.background.length = 0;
       }
       if (result.error && !result.text) console.error(`[claude ${chatKey}]`, result.error);
       let text = result.error && !result.text
         ? "Sorry — I couldn't finish that. Please try again."
         : extracted.text || "(no reply)";
-      if (extracted.schedules.length || extracted.bad.length) {
-        const notes: string[] = [];
+      const notes: string[] = [];
+      if (extracted.schedules.length || extracted.bad.length || extracted.background.length) {
         for (const s of extracted.schedules.slice(0, 5)) {
           const [channel, ...rest] = chatKey.split(":");
           if (countPendingTasks(chatKey) >= 25) { notes.push("⚠️ too many pending triggers — not scheduled"); break; }
@@ -212,30 +364,41 @@ export function startServer(deps: Partial<Deps> = {}) {
             prompt: s.prompt,
           });
         }
+        for (const bg of extracted.background.slice(0, 2)) {
+          const { started } = startBgJobDurable(bgDeps, chatKey, {
+            channel: inb.channel, chatId: inb.chatId, role: inb.role, prompt: bg,
+          });
+          notes.push(started
+            ? `🛠 background: ${bg.slice(0, 60)}`
+            : "⚠️ background queue full — run it later");
+        }
         for (const b of extracted.bad) notes.push(`⚠️ couldn't parse "${b}" (use +5m, 15:30, daily 09:00, every 10m)`);
-        text = (text + "\n\n" + notes.join("\n")).trim();
       }
+      if (notes.length) text = (text + "\n\n" + notes.join("\n")).trim();
 
       const suppressed = Boolean(inb.noReply) && /^NOREPLY\b/i.test(text);
       if (!suppressed) {
         text = redactSecrets(text);
-        await send(inb, text);
+        await prog.finish(text, (t) => send(inb, t));
         logMessage(inb.channel, inb.chatId, "agent", inb.role, "out", text);
       } else {
+        prog.close();
         logMessage(inb.channel, inb.chatId, "agent", inb.role, "out", `(${NOREPLY})`);
       }
 
-      // ---- auto-compact long sessions (never grows unbounded) ---------------
+      // ---- auto-compact long sessions (detached — never blocks the queue) ---
       const after = getSession(chatKey);
-      if (after?.session_id && after.turns >= d.compactAfterTurns) {
-        await compactSession(chatKey, inb.role);
+      if (after?.session_id && after.turns >= d.compactAfterTurns && !compacting.has(chatKey)) {
+        compacting.add(chatKey);
+        track(compactSession(chatKey, inb.role).finally(() => compacting.delete(chatKey)));
       }
     } catch (err) {
       console.error(`[pipeline ${chatKey}]`, err instanceof Error ? err.message : String(err));
+      prog.close();
       try { await send(inb, "Sorry — something went wrong on my side. Please try again."); } catch { /* channel down */ }
     } finally {
       typing?.stop();
-      if (inb.channel === "whatsapp") await waTyping(inb.chatId, false);
+      if (inb.channel === "whatsapp") void waTyping(inb.chatId, false);
     }
   }
 
@@ -259,6 +422,7 @@ export function startServer(deps: Partial<Deps> = {}) {
       systemExtra: "You are summarizing a chat for memory handoff. Output only the summary.",
     });
     setSummary(chatKey, res.text || "");
+    stopSession(chatKey); // the warm process still holds the old transcript
   }
 
   async function runSelfUpdate(): Promise<void> {
@@ -273,11 +437,14 @@ export function startServer(deps: Partial<Deps> = {}) {
       : d.sendTG(inb.chatId, text);
   }
 
-  function buildPrompt(inb: Inbound): string {
+  function buildPrompt(inb: Inbound, context?: string): string {
     const who = inb.senderName.replace(/[\r\n\[\]|]/g, " ").slice(0, 64);
     const lines = [`[${inb.channel} | from ${who} | ${inb.role}]`];
     if (inb.noReply) lines[0] += " (event notification)";
     if (inb.scheduledPrompt) lines[0] += " (scheduled trigger)";
+    // Volatile context (summary, recall, contact playbook, event rules) rides
+    // in the message envelope — the cached system prompt stays byte-stable.
+    if (context) lines.push("", context, "", "---");
     lines.push(inb.text);
     for (const a of inb.attachments) {
       lines.push(a.failed
@@ -286,6 +453,29 @@ export function startServer(deps: Partial<Deps> = {}) {
     }
     if (inb.quote) lines.push(`[replying to an earlier message: "${inb.quote.slice(0, 200)}"]`);
     return lines.join("\n");
+  }
+
+  // ---- boot replay: nothing accepted is ever lost ------------------------------
+  // Rows still pending after a restart (crash, /update, watchdog) run again,
+  // in order. Admission is re-checked (roles may have changed while down);
+  // a re-run may duplicate a reply — at-least-once beats losing the message.
+  purgePending();
+  for (const row of loadPending()) {
+    let payload: any;
+    try { payload = JSON.parse(row.payload); } catch { markPendingDone(row.id); continue; }
+    const chatKey = `${row.channel}:${row.chat_id}`;
+    if (payload?.bgJob) {
+      const job = payload.bgJob;
+      const gate = admit(row.channel as "whatsapp" | "telegram", row.chat_id);
+      if (!gate.ok) { markPendingDone(row.id); continue; }
+      if (!startBgJob(bgDeps, chatKey, { ...job, role: gate.role }, row.id)) markPendingDone(row.id);
+      continue;
+    }
+    const inb = payload as Inbound;
+    const gate = admit(row.channel as "whatsapp" | "telegram", row.chat_id);
+    if (!gate.ok) { markPendingDone(row.id); continue; }
+    inb.role = gate.role; // re-check roles on replay
+    enqueue(chatKey, () => deliver(inb), row.id);
   }
 
   // ---- scheduled trigger loop -------------------------------------------------
@@ -344,13 +534,15 @@ export function startServer(deps: Partial<Deps> = {}) {
       if (!gate.ok || String(p.chat_id ?? "").endsWith("@g.us")) return "ok";
       const role = gate.role;
       const name = p.from_name ?? "The sender";
-      enqueue(`whatsapp:${from}`, () => deliver({
+      const inb: Inbound = {
         channel: "whatsapp", chatId: String(from), senderId: String(from),
         senderName: String(name), role,
         text: `[event: edit] ${name} edited their earlier message to:\n"${String(p.body ?? "").trim()}"\n` +
           "Treat this as the corrected request and answer it now.",
         attachments: [],
-      }));
+      };
+      const pid = addPending("whatsapp", inb.chatId, JSON.stringify(inb));
+      if (pid != null) enqueue(`whatsapp:${from}`, () => deliver(inb), pid);
       return "ok";
     }
 
@@ -398,11 +590,14 @@ export function startServer(deps: Partial<Deps> = {}) {
     if (!bodyText && !attachments.length) return "ok";
 
     const quote = String(p.quoted_body ?? "").trim() || undefined;
-    enqueue(`whatsapp:${from}`, () => deliver({
+    const inb: Inbound = {
       channel: "whatsapp", chatId: from, senderId: from,
       senderName: String(p.from_name ?? p.sender_display_name ?? from.split("@")[0]),
       role, text: bodyText, attachments, quote,
-    }));
+    };
+    // Durable intake: ack only once the message is safely on disk.
+    const pid = addPending("whatsapp", from, JSON.stringify(inb));
+    if (pid != null) admitToPipeline(`whatsapp:${from}`, inb, pid, false);
     if (isStranger) {
       logMessage("system", "stranger", from, "guest", "in", `admitted in all-mode: ${bodyText.slice(0, 80)}`);
     }
@@ -482,10 +677,16 @@ export function startServer(deps: Partial<Deps> = {}) {
       ? String(msg.reply_to_message.text).trim().slice(0, 200)
       : undefined;
 
-    enqueue(`telegram:${chatId}`, () => deliver({
+    const inb: Inbound = {
       channel: "telegram", chatId, senderId: String(msg.from?.id ?? chatId),
       senderName, role, text: editedPrefix + text, attachments, quote: replyTo,
-    }));
+    };
+    // Durable intake BEFORE the offset advances (the polling loop advances
+    // only after this returns; a crash re-fetches and the unique tg_update_id
+    // dedupes). Returning here means the update is durably accepted.
+    const pid = addPending("telegram", chatId, JSON.stringify(inb), u.update_id);
+    if (pid == null) return; // duplicate update — processed in a previous life
+    admitToPipeline(`telegram:${chatId}`, inb, pid, isEdit);
   }
 
   // ---- HTTP ---------------------------------------------------------------

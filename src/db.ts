@@ -73,6 +73,17 @@ export function db(): Database {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS pending_msgs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT NOT NULL DEFAULT (datetime('now')),
+      channel TEXT NOT NULL,
+      chat_id TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      tg_update_id INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS pending_msgs_tg
+      ON pending_msgs(tg_update_id) WHERE tg_update_id IS NOT NULL;
   `);
   migrate(handle);
   return handle;
@@ -84,6 +95,9 @@ function migrate(d: Database): void {
   const cols = (d.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((r) => r.name);
   if (!cols.includes("turns")) d.exec("ALTER TABLE sessions ADD COLUMN turns INTEGER NOT NULL DEFAULT 0");
   if (!cols.includes("summary")) d.exec("ALTER TABLE sessions ADD COLUMN summary TEXT NOT NULL DEFAULT ''");
+  // sessions.model_pinned (v1.4): /model pins a chat; unpinned chats let the
+  // runtime route chit-chat to the fast model automatically.
+  if (!cols.includes("model_pinned")) d.exec("ALTER TABLE sessions ADD COLUMN model_pinned INTEGER NOT NULL DEFAULT 0");
   // messages_fts v1 (channel, sender_id, text) → v2 (chat_id, ts, channel, sender_id, text)
   const ftsCols = d.query("PRAGMA table_info(messages_fts)").all() as { name: string }[];
   if (ftsCols.length && !ftsCols.some((c) => c.name === "chat_id")) {
@@ -233,30 +247,32 @@ export function recentMessages(chatKey: string, limit = 40): { ts: string; sende
 
 export interface SessionRow {
   session_id: string | null; model: string | null; updated: string;
-  turns: number; summary: string;
+  turns: number; summary: string; model_pinned: number;
 }
 
 export function getSession(chatKey: string): SessionRow | null {
   return db().query(
-    "SELECT session_id, model, updated, turns, summary FROM sessions WHERE chat_key = ?",
+    "SELECT session_id, model, updated, turns, summary, model_pinned FROM sessions WHERE chat_key = ?",
   ).get(chatKey) as SessionRow | null;
 }
 
 export function setSession(
   chatKey: string, sessionId: string | null, model: string,
-  turns?: number, summary?: string,
+  turns?: number, summary?: string, pinned?: boolean,
 ): void {
   const prev = getSession(chatKey);
   db().query(`
-    INSERT INTO sessions (chat_key, session_id, model, turns, summary, updated)
-    VALUES (?,?,?,?,?, datetime('now'))
+    INSERT INTO sessions (chat_key, session_id, model, turns, summary, model_pinned, updated)
+    VALUES (?,?,?,?,?,?, datetime('now'))
     ON CONFLICT(chat_key) DO UPDATE SET
       session_id = excluded.session_id, model = excluded.model,
-      turns = excluded.turns, summary = excluded.summary, updated = datetime('now')
+      turns = excluded.turns, summary = excluded.summary,
+      model_pinned = excluded.model_pinned, updated = datetime('now')
   `).run(
     chatKey, sessionId, model,
     turns ?? prev?.turns ?? 0,
     summary !== undefined ? summary : (prev?.summary ?? ""),
+    pinned === undefined ? (prev?.model_pinned ?? 0) : (pinned ? 1 : 0),
   );
 }
 
@@ -285,9 +301,16 @@ export function getModel(chatKey: string): string {
   return row?.model ?? cfg().claudeModel;
 }
 
+/** Explicit /model — a pinned chat never auto-routes. */
 export function setModel(chatKey: string, model: string): void {
   const prev = getSession(chatKey);
-  setSession(chatKey, prev?.session_id ?? null, model, prev?.turns ?? 0, prev?.summary);
+  setSession(chatKey, prev?.session_id ?? null, model, prev?.turns ?? 0, prev?.summary, true);
+}
+
+/** /model auto — unpin so short chit-chat routes to the fast model again. */
+export function setModelAuto(chatKey: string): void {
+  const prev = getSession(chatKey);
+  setSession(chatKey, prev?.session_id ?? null, cfg().claudeModel, prev?.turns ?? 0, prev?.summary, false);
 }
 
 // --------------------------------------------------------------------- tasks --
@@ -382,6 +405,45 @@ export function recentUploads(chatKey: string, limit = 8): UploadRow[] {
     SELECT * FROM uploads WHERE channel = ? AND chat_id = ?
     ORDER BY id DESC LIMIT ?
   `).all(channel, rest.join(":"), limit).reverse() as UploadRow[];
+}
+
+// ------------------------------------------------------- pending intake (v1.4) --
+
+/**
+ * Durable intake: a row is written the moment a message is ACCEPTED (with
+ * its Telegram update_id for dedupe) and marked done after the pipeline
+ * finishes. On boot, loadPending() replays anything left — a restart
+ * (/update, watchdog, crash) no longer drops queued messages, and the
+ * Telegram offset can safely advance only AFTER the row exists.
+ */
+export function addPending(channel: string, chatId: string, payload: string, tgUpdateId?: number): number | null {
+  try {
+    const r = db().query(
+      "INSERT INTO pending_msgs (channel, chat_id, payload, tg_update_id) VALUES (?,?,?,?)",
+    ).run(channel, chatId, payload, tgUpdateId ?? null);
+    return Number(r.lastInsertRowid);
+  } catch {
+    return null; // duplicate Telegram update — already processed before
+  }
+}
+
+export function markPendingDone(id: number): void {
+  db().query("UPDATE pending_msgs SET status = 'done' WHERE id = ?").run(id);
+}
+
+export interface PendingRow {
+  id: number; channel: string; chat_id: string; payload: string;
+}
+
+export function loadPending(): PendingRow[] {
+  return db().query(
+    "SELECT id, channel, chat_id, payload FROM pending_msgs WHERE status = 'pending' ORDER BY id",
+  ).all() as PendingRow[];
+}
+
+/** Boot-time cleanup: done rows older than a day. */
+export function purgePending(): void {
+  db().query("DELETE FROM pending_msgs WHERE status = 'done' AND ts < datetime('now', '-1 day')").run();
 }
 
 // ---------------------------------------------------------------------- meta --

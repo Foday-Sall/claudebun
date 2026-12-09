@@ -26,7 +26,21 @@
       "Read(data/**)",
       "Read(/proc/**)",
       "Bash(printenv:*)",
-      "Bash(env:*)"
+      "Bash(env:*)",
+      "Bash(rm -rf /:*)",
+      "Bash(rm -rf /*:*)",
+      "Bash(rm -rf ~:*)",
+      "Bash(rm -rf $HOME:*)",
+      "Bash(mkfs:*)",
+      "Bash(dd:*)",
+      "Bash(shutdown:*)",
+      "Bash(reboot:*)",
+      "Bash(halt:*)",
+      "Bash(poweroff:*)",
+      "Bash(init 0:*)",
+      "Bash(init 6:*)",
+      "Bash(chmod -R 777 /:*)",
+      "Bash(:(){ :|:& };:)"
     ]
   }
 }

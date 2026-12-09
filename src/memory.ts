@@ -311,17 +311,17 @@ export function readSkill(name: string): string | null {
 }
 
 /**
- * Build the --append-system-prompt context for one turn.
- * Guests receive user preferences + style + skills but NOT the private
- * MEMORY.md or the facts table (they may hold system state and credentials).
+ * Build the --append-system-prompt context for one turn. DATA ONLY — every
+ * RULE lives in CLAUDE.md (auto-loaded by the CLI), which used to be
+ * duplicated here and burned a few thousand tokens per message. Guests
+ * receive user preferences + style + skills but NOT the private MEMORY.md or
+ * the facts table (they may hold system state and credentials).
  */
 export function buildContext(role: Role): string {
   const brain = loadBrain();
   const skills = listSkills();
   const parts: string[] = [
-    "You are claude-chat, a personal AI agent bridged to WhatsApp and Telegram. " +
-      "Your reply text is delivered straight to the sender's phone chat.",
-    "",
+    "## Runtime context (rules are in CLAUDE.md — never re-read brain files to refresh this)",
   ];
   // Owner's personal preferences are for admins only; guests get no personal context.
   if (role === "admin") parts.push("", "## User preferences", brain.user || "(brain/USER.md is empty)");
@@ -340,48 +340,13 @@ export function buildContext(role: Role): string {
   }
   if (skills.length && role === "admin") {
     parts.push("", "## Skills",
-      "Skill playbooks available — before starting a task, check this list; " +
+      "Skill playbooks available — check this list before starting a task; " +
         "if one matches, Read skills/<name>.md and follow it:",
       skills.map((s) => `- ${s}`).join("\n"));
-    parts.push("",
-      "If a task needs a tool/integration that is not installed, find the official " +
-        "Claude plugin / MCP server / CLI (`claude plugin list`, `claude mcp list` to check), " +
-        "install it (`claude plugin install …` / `claude mcp add …`), save a short guide as " +
-        "skills/<name>.md, then do the task. Only ask the user when credentials are strictly required.");
   }
   if (brain.warnings.length) {
     parts.push("", "## Brain warnings (mention to admins when relevant)",
       brain.warnings.map((w) => `- ${w}`).join("\n"));
   }
-  parts.push("",
-    "## Style",
-    "- Phone chat: 1-3 short sentences by default. Expand only when asked or the task needs it. " +
-      "Minimal headers, bullets over walls of text. Your markdown is converted to the channel's formatting automatically.",
-    "- The conversation session is resumed between messages — you have continuity. " +
-      "If it was compacted, an auto-summary of the earlier part is provided — treat it as ground truth.",
-    "- 'Memory flash' lines near your prompt are older retrieved messages, not the live conversation.",
-    "- When the admin asks to allow a new number/ID, change reply mode, change heartbeat tasks, or add a skill: " +
-      "edit brain/ACCESS.json (or run /replymode), brain/HEARTBEAT.md or skills/*.md directly. Changes hot-reload; no restart needed.");
-  parts.push("",
-    "## Scheduling (triggers)",
-    "If the user asks to do something later — 'in 5 minutes deploy it', 'at 15:30 check', 'every hour ping' — " +
-      "append this line at the end of your reply:",
-    "  SCHEDULE: <when> :: <what to do>",
-    `  <when> = +30s | +5m | +2h | +1d | HH:MM | tomorrow HH:MM | YYYY-MM-DDTHH:MM | every 10m | daily HH:MM  (times in ${cfg().tz})`,
-    "One line per task, multiple lines allowed. The runtime removes these lines, schedules the task, " +
-      "and will run it and message the user automatically. Confirm the schedule in one short sentence.");
-  parts.push("",
-    "## Remembering",
-    "- When the user references the past — \"what did I say about…\", \"remember when…\", \"that thing last month\" — " +
-      "do NOT say you forgot. Search first, then answer:",
-      "  bun scripts/search.ts \"keywords\" --limit 10        (full message history, all chats)",
-      "  bun scripts/facts.ts search <term>                   (exact stored facts)",
-    "- After learning a PRECISE durable detail (number, name, address, server, key, preference): " +
-      "store it the same moment:",
-      "  bun scripts/facts.ts add <key> \"<exact value>\"",
-      "  (conversational/project state goes to brain/MEMORY.md instead — keep it under 2,000 chars)",
-    "- The owner may tell you how to treat a specific contact — write it to brain/contacts/<number-or-id>.md " +
-      "(WhatsApp: last 5+ digits; Telegram: chat id). It's loaded automatically for that sender only.",
-    "- Uploaded files are listed in your prompt with their paths — Read them before answering about their content.");
   return parts.join("\n");
 }
