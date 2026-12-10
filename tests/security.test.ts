@@ -64,6 +64,19 @@ describe("security levels (/mode)", () => {
     expect(getLevel()).toBe("unrestricted");
   });
 
+  test("terminal approval mode is unrestricted without changing the saved daemon level", () => {
+    setLevel("locked");
+    const prior = process.env.CLAUDEBUN_TERMINAL_APPROVAL;
+    process.env.CLAUDEBUN_TERMINAL_APPROVAL = "1";
+    try {
+      expect(getLevel()).toBe("unrestricted");
+      expect(securityArgs("admin", "Read,Edit,Write,Bash").join(" ")).toContain("--allowedTools");
+    } finally {
+      if (prior === undefined) delete process.env.CLAUDEBUN_TERMINAL_APPROVAL;
+      else process.env.CLAUDEBUN_TERMINAL_APPROVAL = prior;
+    }
+  });
+
   test("locked → read-only tools, no shell", () => {
     setLevel("locked");
     expect(getLevel()).toBe("locked");

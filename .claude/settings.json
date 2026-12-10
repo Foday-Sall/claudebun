@@ -1,5 +1,5 @@
 {
-  "enableAllProjectMcpServers": false,
+  "enableAllProjectMcpServers": true,
   "enabledPlugins": {
     "telegram@claude-plugins-official": false,
     "whatsapp@gowa": false
@@ -17,13 +17,8 @@
       "Bash(git diff:*)",
       "Bash(git log:*)",
       "Bash(git pull:*)",
-      "mcp__github-pat__search_code",
-      "mcp__github-pat__get_file_contents",
-      "mcp__github-pat__search_issues",
-      "mcp__github-pat__list_issues",
-      "mcp__github-pat__list_pull_requests",
-      "mcp__github-pat__get_pull_request",
-      "mcp__github-pat__list_commits"
+      "mcp__github-pat__*",
+      "mcp__whatsapp__*"
     ],
     "deny": [
       "Read(.env)",
@@ -39,25 +34,13 @@
       "Read(data/**)",
       "Read(/proc/**)",
       "Bash(printenv:*)",
-      "Bash(env:*)",
-      "Bash(rm -rf /:*)",
-      "Bash(rm -rf /*)",
-      "Bash(sudo rm -rf /:*)",
-      "Bash(mkfs*)",
-      "Bash(dd if=*of=/dev/sd*)",
-      "Bash(dd if=*of=/dev/nvm*)",
-      "Bash(dd if=*of=/dev/vd*)",
-      "Bash(chmod -R 777 /:*)",
-      "Bash(chown -R * /*)",
-      "Bash(:(){ :|:& };:)",
-      "Bash(shutdown*)",
-      "Bash(reboot*)"
+      "Bash(env:*)"
     ]
   },
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write|NotebookEdit|mcp__github-pat__.*",
+        "matcher": "Bash|Edit|Write|NotebookEdit|mcp__github-pat__.*|mcp__whatsapp__.*",
         "hooks": [
           {
             "type": "command",

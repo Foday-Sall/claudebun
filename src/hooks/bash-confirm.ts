@@ -18,7 +18,8 @@
  *   2. It POSTs to the bot's internal route (127.0.0.1:$CLAUDEBUN_PORT,
  *      shared secret in env — only bot-spawned processes have it). The bot
  *      messages the chat: "Reply yes to approve · no to deny".
- *   3. The hook polls until the owner answers (or CONFIRM_TIMEOUT_MS).
+ *   3. Daemon hooks poll for a chat reply; local terminal hooks wait directly
+ *      on the localhost broker until the owner answers or the timeout expires.
  *   4. It returns {"permissionDecision":"allow"|"deny"} to Claude Code.
  *
  * Fails CLOSED: bot unreachable, timeout, malformed input → deny.
@@ -75,11 +76,7 @@ async function readStdin(): Promise<string> {
   return new Response(Bun.stdin.stream()).text();
 }
 
-// Not spawned by the bot (no port) or confirmation disabled → no opinion;
-// Claude Code's normal permission rules decide. Covers interactive `claude`
-// runs in the repo dir by the owner, and --cli usage. (Checked AFTER the
-// stdin parse + hard-deny list below, so banned commands are denied in every
-// context the hook runs in.)
+// Standalone Claude runs without a broker defer to Claude Code permissions.
 async function main() {
   let input: any;
   try {
@@ -88,8 +85,12 @@ async function main() {
     out(deny("malformed hook input"));
   }
   const toolName = String(input?.tool_name ?? "");
-  const gated = GATED_TOOLS.has(toolName) || toolName.startsWith("mcp__github-pat__");
+  const gated = GATED_TOOLS.has(toolName) || toolName.startsWith("mcp__github-pat__") || toolName.startsWith("mcp__whatsapp__");
   if (!gated) process.exit(0);
+  const terminalApproval = env.CLAUDEBUN_TERMINAL_APPROVAL === "1";
+  if (toolName.startsWith("mcp__whatsapp__") && (!terminalApproval || !env.CLAUDEBUN_PORT || env.BASH_CONFIRM === "0")) {
+    out(deny("WhatsApp send/contact tools require local terminal approval. Run the request with --interactive; do not use a chat as the approval channel."));
+  }
 
   if (toolName === "Bash") {
     const violation = commandViolation(String(input?.tool_input?.command ?? ""));
@@ -98,25 +99,29 @@ async function main() {
 
   if (!env.CLAUDEBUN_PORT || env.BASH_CONFIRM === "0") process.exit(0);
 
+  const commandLimit = terminalApproval ? 5000 : 500;
+  if (terminalApproval && JSON.stringify(input?.tool_input ?? {}).length > commandLimit) {
+    out(deny("tool request is too large to display safely; simplify it and retry"));
+  }
   let command: string;
   let description: string | undefined;
   if (toolName === "Bash") {
-    command = String(input?.tool_input?.command ?? "").slice(0, 500);
+    command = String(input?.tool_input?.command ?? "").slice(0, commandLimit);
     if (typeof input?.tool_input?.description === "string") {
       description = input.tool_input.description.slice(0, 200);
     }
   } else if (toolName.startsWith("mcp__")) {
-    command = `${toolName} ${JSON.stringify(input?.tool_input ?? {})}`.slice(0, 500);
+    command = `${toolName} ${JSON.stringify(input?.tool_input ?? {})}`.slice(0, commandLimit);
     description = "GitHub MCP tool call";
   } else {
     const filePath = String(input?.tool_input?.file_path ?? "");
-    command = `${toolName} ${filePath}`.slice(0, 500);
     const change = String(input?.tool_input?.content ?? input?.tool_input?.new_string ?? "");
+    command = `${toolName} ${filePath}\n${change}`.slice(0, commandLimit);
     description = `file change${change ? `: ${change.slice(0, 120)}` : ""}`;
   }
   // No chat to confirm through (e.g. a spawn without chatKey) → fail closed
   // with a reason the model can act on, instead of a confusing 400.
-  if (!CHAT_KEY.includes(":")) {
+  if (!terminalApproval && !CHAT_KEY.includes(":")) {
     out(deny("Bash needs a chat to confirm through — this context has none. Finish without shell commands, or tell the owner to run it from a chat."));
   }
   if (!command) out(deny("no command to confirm"));
@@ -126,12 +131,13 @@ async function main() {
     const res = await fetch(BASE, {
       method: "POST",
       headers: { "content-type": "application/json", "x-internal-secret": hookSecret() },
-      body: JSON.stringify({ chatKey: CHAT_KEY, command, description }),
-      signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify({ chatKey: CHAT_KEY, toolName, command, description, terminalApproval }),
+      signal: AbortSignal.timeout(terminalApproval ? TIMEOUT_MS + 5000 : 10_000),
     });
     if (!res.ok) out(deny(`confirmation service unavailable (${res.status})`));
     const j: any = await res.json();
     if (j?.decision === "allow") out(ALLOW); // "yes all" window
+    if (j?.decision === "deny") out(deny("the owner denied this action"));
     id = typeof j?.id === "string" ? j.id : null;
   } catch {
     out(deny("confirmation service unreachable — denied (fail closed)"));

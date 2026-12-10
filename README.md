@@ -2,7 +2,7 @@
 
 # 🤖 claudebun
 
-**Your own Claude Code agent on WhatsApp & Telegram — deploy once, then just text it.**
+**A Claude Code agent for your terminal, with optional WhatsApp & Telegram channels.**
 
 A Hermes-style personal AI agent built around the local `claude` CLI.
 It remembers your conversations (SQLite FTS5), runs scheduled triggers
@@ -31,6 +31,7 @@ files you send it, reads them, and never forgets.
 | | |
 |---|---|
 | ⚡ **Fast by design** | Persistent stream-json Claude sessions — no cold start per message, warm prompt cache, one MCP handshake per session. Instant "on it…" acks, live `… running tests` progress notes, haiku for chit-chat and sonnet/opus for real work |
+| 🖥 **Local coding mode** | `bun run src/index.ts --interactive` gives you a persistent coding agent without starting Telegram or WhatsApp polling |
 | 💬 **Two channels, one brain** | WhatsApp (via GOWA) + Telegram, same agent, same memory |
 | 🔑 **No-QR WhatsApp pairing** | `bash scripts/pair.sh <number>` → get a code → type it into WhatsApp. Done |
 | 🧠 **It remembers everything** | Every message ever sent/received is in SQLite with a full-text (FTS5) index, plus an exact **facts** table (numbers, names, configs). Ask "what did we say about X last month" — it searches and answers |
@@ -43,13 +44,35 @@ files you send it, reads them, and never forgets.
 | 🔪 **Clean kills** | A timed-out turn kills claude AND every process it spawned (setsid process groups) — no orphan `bun`/`curl`/shell leftovers |
 | 📎 **Files** | Send photos/docs/voice from either app — saved, indexed, remembered, and readable by the agent |
 | 🛠 **Self-managing** | Installs its own skills (`/skill install <repo>`), MCP servers (`/mcp add`), updates itself (`/update`), restarts itself (`/restart`) |
-| 🐙 **GitHub tools built in** | `github-pat` MCP server pre-wired (`.mcp.json`) — search code, issues, PRs from chat. Admins only, allowed headless; guests get NO tools and a secret-scrubbed environment |
+| 🐙 **GitHub tools built in** | PAT-backed GitHub MCP and `gh` CLI. GitHub writes require a fresh terminal approval; guests get NO tools |
+| 🧑 **Human in the loop** | Approve once, always allow an exact safe command/tool, or deny. Installs, GitHub writes, WhatsApp sends, and contact actions always require a fresh one-time approval |
 | 📚 **Knows its own stack** | Full GOWA (WhatsApp bridge) API reference vendored at `docs/gowa-api.md` — the agent reads it before touching the gateway |
 | 🔐 **Access control** | `brain/ACCESS.json` — admins get full tool access, guests get plain chat (no tools, scrubbed env). Hot-reloaded, no restart |
 | 🩺 **Heartbeat** | Cron self-checks (health, WhatsApp link, disk, logs) with alerts pushed to your chats |
-| 🪶 **Zero dependencies** | 100% TypeScript on Bun + Bash. No npm install, no build step, no node_modules — ever |
+| 🧰 **Lean by default** | Bun/TypeScript with no required npm dependencies; install extra tools or packages when needed, with terminal approval |
 
-## Quickstart (any VPS)
+## Local coding-agent mode
+
+After installing Bun and authenticating `claude`, start the local agent:
+
+```bash
+bun run src/index.ts --interactive
+```
+
+This mode stays in the terminal and does not start Telegram or WhatsApp polling.
+When a tool needs approval, choose **1** to approve once, **2** to always allow
+that exact safe command/tool, or **3** to deny. Software installs, GitHub
+writes, WhatsApp sends, and contact/group operations only offer one-time
+approval. Exact safe grants are stored as hashes under `data/`.
+
+Set `GITHUB_PAT` in `.env` to enable the GitHub MCP and `gh` CLI. WhatsApp
+sends are exposed through a narrowly scoped MCP server; GOWA credentials stay
+inside that helper rather than the agent's shell environment. Each outgoing
+message or contact-card send requires fresh terminal approval. Adding a saved
+contact to the phone's address book is not supported by GOWA and remains a
+manual action.
+
+## Quickstart (optional channel daemon)
 
 ```bash
 git clone https://github.com/Foday-Sall/claudebun.git && cd claudebun
@@ -167,9 +190,9 @@ that matters is **also enforced in code**:
 - **Secret-read denials**: `.claude/settings.json` denies reading `.env`,
   `~/.claude.json` and `~/.ssh`, and `--disallowedTools` passes the same list
   explicitly on every spawn (admins and guests) so the rule holds even before
-  the workspace trust dialog is accepted. The deny list also hard-blocks the
-  catastrophic shell patterns (`rm -rf /`, `mkfs`, `dd of=/dev/*`, fork bombs,
-  `shutdown`).
+  the workspace trust dialog is accepted. Shell access to `env` and
+  `printenv` is denied; destructive/privileged commands require a fresh
+  one-time terminal approval, while confirmation-gate bypasses remain blocked.
 - **Process-tree kills** (`src/proc.ts`): every claude runs in its own
   process group (setsid); a timeout kills the entire tree, and graceful
   shutdown (SIGHUP/SIGTERM) reaps all warm sessions so restarts leave no
@@ -187,14 +210,13 @@ that matters is **also enforced in code**:
 
 ### v1.5.0 — the security hardening layer
 
-- **Bash confirmation gate (harness-enforced)**: every Bash tool call from a
-  bot-spawned Claude session fires a `PreToolUse` hook (`src/hooks/`,
-  registered in `.claude/settings.json`) that messages the chat with the
-  exact command. Nothing runs until the owner replies **yes** — **no**
-  refuses, **yes all** opens a 3-minute window for the same safe command family, and silence
-  denies after `CONFIRM_TIMEOUT_MS` (default 4 min). The gate fails CLOSED:
-  server down, hook crash, or missing bun → deny. It cannot be prompted
-  away — Claude Code itself enforces the hook decision.
+- **Command approval gate (harness-enforced)**: in local interactive mode a
+  `PreToolUse` hook displays the exact command/tool in the terminal. Choose
+  approve once, always allow that exact safe command/tool, or deny. Installs,
+  GitHub writes, WhatsApp sends, and contact/group actions always require a
+  fresh one-time approval. The gate fails CLOSED if its local broker is down.
+  Other tools in the optional channel daemon retain the existing chat approval
+  flow; WhatsApp send/contact tools are disabled outside local mode.
 - **Prompt-injection defense** (`src/prompt-safety.ts`): message text, quoted
   replies, sender names and attachment filenames are wrapped in
   `<untrusted-label-id>` tags with forged tags defanged, plus a system-prompt

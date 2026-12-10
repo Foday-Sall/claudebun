@@ -5,7 +5,7 @@
 import "./setup";
 import { existsSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
-import { buildClaudeArgs, parseClaudeOutput, pickModel, TOOLS_ADMIN, TOOLS_GUEST, DENIED_TOOLS } from "../src/claude";
+import { buildClaudeArgs, envFor, parseClaudeOutput, pickModel, TOOLS_ADMIN, TOOLS_GUEST, DENIED_TOOLS } from "../src/claude";
 import { killTree, spawnGroup } from "../src/proc";
 
 describe("buildClaudeArgs", () => {
@@ -30,6 +30,48 @@ describe("buildClaudeArgs", () => {
     const low = buildClaudeArgs({ prompt: "p", role: "admin", effort: "low", staticContext: "CTX" });
     expect(low.join(" ")).toContain("--effort");
     expect(low.join(" ")).toContain("low");
+  });
+});
+
+describe("admin environment", () => {
+  test("maps the GitHub PAT for gh but never passes GOWA credentials to shell tools", () => {
+    const priorPat = process.env.GITHUB_PAT;
+    const priorGhToken = process.env.GH_TOKEN;
+    const priorGithubToken = process.env.GITHUB_TOKEN;
+    const priorGowa = process.env.GOWA_BASIC_AUTH_PASSWORD;
+    process.env.GITHUB_PAT = "test-pat";
+    delete process.env.GH_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    process.env.GOWA_BASIC_AUTH_PASSWORD = "placeholder";
+    try {
+      const env = envFor("admin", "cli:console");
+      expect(env.GH_TOKEN).toBe("test-pat");
+      expect(env.GITHUB_TOKEN).toBe("test-pat");
+      expect(env.GOWA_BASIC_AUTH_PASSWORD).toBeUndefined();
+    } finally {
+      if (priorPat === undefined) delete process.env.GITHUB_PAT; else process.env.GITHUB_PAT = priorPat;
+      if (priorGhToken === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = priorGhToken;
+      if (priorGithubToken === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = priorGithubToken;
+      if (priorGowa === undefined) delete process.env.GOWA_BASIC_AUTH_PASSWORD; else process.env.GOWA_BASIC_AUTH_PASSWORD = priorGowa;
+    }
+  });
+
+  test("routes terminal approvals only to interactive CLI sessions", () => {
+    const previous = Object.fromEntries(["CLAUDEBUN_TERMINAL_APPROVAL", "CLAUDEBUN_PORT", "BASH_CONFIRM"].map((key) => [key, process.env[key]]));
+    process.env.CLAUDEBUN_TERMINAL_APPROVAL = "1";
+    process.env.CLAUDEBUN_PORT = "4321";
+    process.env.BASH_CONFIRM = "0";
+    try {
+      const terminalEnv = envFor("admin", "cli:console");
+      expect(terminalEnv.CLAUDEBUN_PORT).toBe("4321");
+      expect(terminalEnv.CLAUDEBUN_TERMINAL_APPROVAL).toBe("1");
+      expect(terminalEnv.BASH_CONFIRM).toBe("1");
+      expect(envFor("admin", "whatsapp:123").CLAUDEBUN_TERMINAL_APPROVAL).toBeUndefined();
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value as string;
+      }
+    }
   });
 });
 

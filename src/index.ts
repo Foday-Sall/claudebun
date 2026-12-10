@@ -15,13 +15,57 @@ import { runHeartbeat } from "./heartbeat";
 import { loadAccess } from "./memory";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { sessionRun } from "./session";
+import { startTerminalApproval, type ApprovalChoice, type ApprovalRequest } from "./terminal-approval";
 import {
   deleteTelegramWebhook, setTelegramWebhook, startTelegramPolling,
 } from "./channels/telegram";
 
 const [, , mode, ...rest] = process.argv;
 
+async function runInteractive(): Promise<void> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("--interactive needs a terminal (TTY).");
+  const input = createInterface({ input: process.stdin, output: process.stdout });
+  const ask = async (request: ApprovalRequest): Promise<ApprovalChoice> => {
+    console.log(`\nApproval needed: ${request.toolName}${request.description ? ` — ${request.description}` : ""}`);
+    console.log(request.command);
+    if (request.sensitive) console.log("Sensitive action: approval is one-time only.");
+    for (;;) {
+      const choices = request.sensitive ? "1 approve once · 2 deny" : "1 approve once · 2 always allow this exact command/tool · 3 deny";
+      const choice = (await input.question(`${choices}\nchoice> `, { signal: request.signal })).trim();
+      if (choice === "1") return "once";
+      if (choice === "2" && request.sensitive) return "deny";
+      if (choice === "2" && !request.sensitive) return "always";
+      if (choice === "3" && !request.sensitive) return "deny";
+      console.log("Choose one of the listed numbers.");
+    }
+  };
+  const approvals = startTerminalApproval(ask);
+  console.log("claudebun interactive · local approvals only · /exit to quit");
+  try {
+    for (;;) {
+      const prompt = (await input.question("\nyou> ")).trim();
+      if (!prompt || prompt === "/exit" || prompt === "/quit") break;
+      const result = await sessionRun({
+        chatKey: "cli:console", role: "admin", prompt,
+        onProgress: (note) => console.log(`\n… ${note}`),
+      });
+      console.log(`\nagent> ${result.error && !result.text ? `error: ${result.error}` : result.text || "(no response)"}`);
+    }
+  } finally {
+    input.close();
+    approvals.stop();
+    sessions.killAll();
+    closeDb();
+  }
+}
+
 async function main(): Promise<void> {
+  if (mode === "--interactive") {
+    await runInteractive();
+    return;
+  }
   if (mode === "--cli") {
     let prompt = rest.join(" ").trim();
     if (!prompt && !process.stdin.isTTY) {

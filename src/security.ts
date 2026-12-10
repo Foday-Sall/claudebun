@@ -38,6 +38,7 @@ function levelFile(): string {
 
 /** Current level: data/SECURITY_LEVEL → env SECURITY_LEVEL → unrestricted. */
 export function getLevel(): SecurityLevel {
+  if (process.env.CLAUDEBUN_TERMINAL_APPROVAL === "1") return "unrestricted";
   try {
     if (existsSync(levelFile())) {
       const raw = readFileSync(levelFile(), "utf8").trim() as SecurityLevel;

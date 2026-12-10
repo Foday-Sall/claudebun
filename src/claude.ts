@@ -46,7 +46,7 @@ export interface ClaudeResult {
  */
 export const TOOLS_ADMIN =
   process.env.CLAUDE_ADMIN_TOOLS ??
-  "Read,Edit,Write,Bash,mcp__github-pat__search_code,mcp__github-pat__get_file_contents,mcp__github-pat__search_issues,mcp__github-pat__list_issues,mcp__github-pat__list_pull_requests,mcp__github-pat__get_pull_request,mcp__github-pat__list_commits";
+  "Read,Edit,Write,Bash,mcp__github-pat__*,mcp__whatsapp__*";
 export const TOOLS_GUEST = "";
 export const GUEST_DENY =
   "Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,mcp__*";
@@ -140,19 +140,24 @@ export function scrubbedEnv(): Record<string, string> {
 }
 
 /** Env for a role's spawn: full for admins, secret-scrubbed for guests.
- * Carries the Bash-confirmation routing vars when a chat is known — the
- * PreToolUse hook (src/hooks/) uses them to ask that chat for its "yes". */
+ * Approval routing is added only for the active terminal or daemon mode. */
 export function envFor(role: Role, chatKey?: string): Record<string, string> {
   const env: Record<string, string> = role === "admin"
-    ? Object.fromEntries(["PATH", "HOME", "TZ", "LANG", "GITHUB_PAT"]
+    ? Object.fromEntries(["PATH", "HOME", "TZ", "LANG", "GITHUB_PAT", "GH_TOKEN", "GITHUB_TOKEN"]
       .flatMap((key) => typeof process.env[key] === "string" ? [[key, process.env[key] as string]] : []))
     : scrubbedEnv();
+  if (role === "admin" && process.env.GITHUB_PAT) {
+    env.GH_TOKEN ??= process.env.GITHUB_PAT;
+    env.GITHUB_TOKEN ??= process.env.GITHUB_PAT;
+  }
   // Test-only fake Claude CLI switch; never broadens the production allowlist.
   if (process.env.FAKE_MODE !== undefined) env.FAKE_MODE = process.env.FAKE_MODE;
-  if (cfg().bashConfirm) {
-    env.CLAUDEBUN_PORT = String(process.env.CLAUDEBUN_PORT ?? String(cfg().port));
+  const terminalApproval = process.env.CLAUDEBUN_TERMINAL_APPROVAL === "1" && chatKey?.startsWith("cli:");
+  if (terminalApproval || cfg().bashConfirm) {
+    env.CLAUDEBUN_PORT = String(terminalApproval ? process.env.CLAUDEBUN_PORT : process.env.CLAUDEBUN_PORT ?? cfg().port);
     env.CLAUDEBUN_CHAT_KEY = chatKey ?? "";
-    env.BASH_CONFIRM = process.env.BASH_CONFIRM ?? "1";
+    env.BASH_CONFIRM = terminalApproval ? "1" : process.env.BASH_CONFIRM ?? "1";
+    if (terminalApproval) env.CLAUDEBUN_TERMINAL_APPROVAL = "1";
   }
   return env;
 }

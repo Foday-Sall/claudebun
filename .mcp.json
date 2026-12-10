@@ -6,6 +6,11 @@
       "headers": {
         "Authorization": "Bearer ${GITHUB_PAT}"
       }
+    },
+    "whatsapp": {
+      "type": "stdio",
+      "command": "bun",
+      "args": ["run", "src/whatsapp-mcp.ts"]
     }
   }
 }
