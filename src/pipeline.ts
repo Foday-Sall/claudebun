@@ -4,7 +4,9 @@
  * dynamic + static context, model routing, live progress, SCHEDULE triggers,
  * auto-compaction. Webhooks ack in milliseconds; all work happens here.
  */
-import { cfg } from "./config";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { cfg, ROOT } from "./config";
 import { pickModel, type ClaudeTurn, type ClaudeResult } from "./claude";
 import { sessions } from "./session";
 import { handleCommand, sh, type CmdCtx } from "./commands";
@@ -241,7 +243,7 @@ export function createPipeline(d: Deps): Pipeline {
         if (cmd.action === "restart") {
           setTimeout(() => process.exit(0), 1200); // watchdog respawns us
         } else if (cmd.action === "update") {
-          track(runSelfUpdate());
+          track(runSelfUpdate((m) => send(inb, m).catch(() => {})));
         } else if (cmd.action === "resetSession") {
           d.killSession(chatKey); // next message spawns fresh with the new state
           watchdogReset(chatKey);
@@ -448,10 +450,23 @@ export function createPipeline(d: Deps): Pipeline {
     d.killSession(chatKey); // next message starts a fresh session from the summary
   }
 
-  async function runSelfUpdate(): Promise<void> {
-    const r = await sh("git", ["pull", "--ff-only"], 120000);
-    console.log("[self-update]", r.out.slice(0, 300));
-    process.exit(r.code === 0 ? 0 : 1); // watchdog respawns either way
+  async function runSelfUpdate(say: (m: string) => Promise<unknown>): Promise<void> {
+    const head = async () => (await sh("git", ["rev-parse", "HEAD"], 10000)).out.trim();
+    const before = await head();
+    const pull = await sh("git", ["pull", "--ff-only"], 120000);
+    console.log("[self-update]", pull.out.slice(0, 300));
+    if (pull.code !== 0) { await say("⚠️ Update failed: git pull could not fast-forward. Still running the old code."); return; }
+    if ((await head()) === before) { await say("Already up to date."); return; }
+    if (existsSync(join(ROOT, "tests"))) {
+      const t = await sh(process.execPath, ["test"], 240000);
+      if (t.code !== 0) {
+        await sh("git", ["reset", "--keep", before], 10000);
+        console.error("[self-update] tests failed, rolled back:", t.out.slice(-300));
+        await say("⚠️ Tests failed on the new code. Rolled back, still running the old code.");
+        return;
+      }
+    }
+    process.exit(0); // watchdog respawns with the new code
   }
 
   function buildPrompt(inb: Inbound, attachments: Attachment[], dyn: string[]): string {
