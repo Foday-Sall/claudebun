@@ -8,9 +8,14 @@ import { cfg } from "../config";
 import { containedDir } from "../paths";
 import { chunkText, mdToWhatsApp } from "../format";
 
+let cachedAuthHeader: string = "";
+
 function authHeader(): string {
-  const c = cfg();
-  return "Basic " + Buffer.from(`${c.gowaUser}:${c.gowaPass}`).toString("base64");
+  if (!cachedAuthHeader) {
+    const c = cfg();
+    cachedAuthHeader = "Basic " + Buffer.from(`${c.gowaUser}:${c.gowaPass}`).toString("base64");
+  }
+  return cachedAuthHeader;
 }
 
 export async function gowa(path: string, body?: unknown, timeoutMs = 15000): Promise<Response> {
@@ -33,14 +38,29 @@ export async function gowa(path: string, body?: unknown, timeoutMs = 15000): Pro
   }
 }
 
+async function sendWithRetry(phone: string, message: string, replyTo?: string): Promise<void> {
+  let lastErr: Error | null = null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await gowa("/send/message", {
+        phone,
+        message,
+        ...(replyTo ? { reply_message_id: replyTo } : {}),
+      });
+      if (r.ok) return;
+      lastErr = new Error(`gowa /send/message ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      if (i < 2) await new Promise(re => setTimeout(re, 100 * Math.pow(2, i)));
+    } catch (e) {
+      lastErr = e as Error;
+      if (i < 2) await new Promise(re => setTimeout(re, 100 * Math.pow(2, i)));
+    }
+  }
+  throw lastErr ?? new Error("Failed to send after 3 retries");
+}
+
 export async function sendWhatsApp(phone: string, text: string, replyTo?: string): Promise<void> {
   for (const chunk of chunkText(mdToWhatsApp(text))) {
-    const r = await gowa("/send/message", {
-      phone,
-      message: chunk,
-      ...(replyTo ? { reply_message_id: replyTo } : {}),
-    });
-    if (!r.ok) throw new Error(`gowa /send/message ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    await sendWithRetry(phone, chunk, replyTo);
   }
 }
 
@@ -53,20 +73,29 @@ export async function waTyping(phone: string, on: boolean): Promise<void> {
   await gowa("/send/chat-presence", { phone, action: on ? "start" : "stop" }, 4000).catch(() => {});
 }
 
+const typingLoops = new Map<string, { stop: () => void }>();
+
 export function waTypingLoop(phone: string): { stop: () => void } {
+  if (typingLoops.has(phone)) return typingLoops.get(phone)!;
+
   let stopped = false;
   const ping = () => gowa("/send/chat-presence", { phone, action: "start" }, 4000).catch(() => {});
   void ping();
   const iv = setInterval(ping, 9000);
   const kill = setTimeout(() => stop(), 25 * 60000);
+
   function stop() {
     if (stopped) return;
     stopped = true;
     clearInterval(iv);
     clearTimeout(kill);
+    typingLoops.delete(phone);
     void gowa("/send/chat-presence", { phone, action: "stop" }, 3000).catch(() => {});
   }
-  return { stop };
+
+  const loop = { stop };
+  typingLoops.set(phone, loop);
+  return loop;
 }
 
 export async function gowaConnected(): Promise<boolean> {
