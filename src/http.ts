@@ -7,7 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import { cfg, VERSION } from "./config";
 import { internalSecret } from "./claude";
 import { getLevel } from "./security";
-import { createConfirm, getConfirm } from "./confirm";
+import { autoApproved, createConfirm, getConfirm } from "./confirm";
 import type { Pipeline } from "./pipeline";
 import type { TgUpdate } from "./channels/telegram";
 
@@ -56,6 +56,9 @@ export function startHttp(h: HttpDeps): Bun.Server {
             if (!chatKey.includes(":") || !command) return new Response("bad request", { status: 400 });
             // Gate disabled → hook defers to Claude Code's normal permission rules
             if (!cfg().bashConfirm) return Response.json({ decision: "allow" });
+            // "yes all" window — but never for protected-file edits
+            const protectedEdit = String(body?.description ?? "").startsWith("protected file");
+            if (!protectedEdit && autoApproved(chatKey)) return Response.json({ decision: "allow" });
             const p = createConfirm(chatKey, command,
               typeof body?.description === "string" ? body.description.slice(0, 200) : undefined);
             // Delivery failure is fine — the request times out and denies.
