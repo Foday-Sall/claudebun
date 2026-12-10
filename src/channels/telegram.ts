@@ -8,53 +8,35 @@ import { cfg } from "../config";
 import { containedDir } from "../paths";
 import { chunkText } from "../format";
 import {
-  markdownToTelegramHtml,
-  normalizeTelegramText,
   callTelegramApi,
-  sendMessage as sendTelegramMessage,
-  sendFile as sendTelegramFile,
-  sendVoice as sendTelegramVoice,
-  sendPhoto as sendTelegramPhoto,
+  answerCallbackQuery,
+  sendRenderedMessage,
+  resolveButtonId,
+  sendFile as sendTelegramFileApi,
+  sendVoice as sendTelegramVoiceApi,
+  sendPhoto as sendTelegramPhotoApi,
 } from "../telegram";
 
 export interface TgUpdate {
   update_id: number;
   message?: any;
   edited_message?: any;
+  callback_query?: any;
 }
 
 async function tg(method: string, body?: unknown, timeoutMs = 35000): Promise<any> {
   const c = cfg();
   if (!c.telegramToken) throw new Error("TELEGRAM_BOT_TOKEN not set");
-  return callTelegramApi(c.telegramToken, method, body as Record<string, unknown>);
+  const response = await callTelegramApi<{ ok: boolean; result?: unknown }>(
+    c.telegramToken,
+    method,
+    body as Record<string, unknown>,
+  );
+  return response.result;
 }
 
 export async function sendTelegram(chatId: string | number, text: string): Promise<void> {
-  const normalized = normalizeTelegramText(text).replace(/\[react:[^\]\r\n]+\]/gi, "");
-  const html = markdownToTelegramHtml(normalized);
-  const MAX_LEN = 4096;
-
-  for (let i = 0; i < html.length; i += MAX_LEN) {
-    const chunk = html.slice(i, i + MAX_LEN);
-    try {
-      await callTelegramApi(cfg().telegramToken, "sendMessage", {
-        chat_id: chatId,
-        text: chunk,
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-      });
-    } catch (err) {
-      if (String(err).includes("can't parse entities")) {
-        await callTelegramApi(cfg().telegramToken, "sendMessage", {
-          chat_id: chatId,
-          text: normalized.slice(i, i + MAX_LEN),
-          disable_web_page_preview: true,
-        });
-      } else {
-        throw err;
-      }
-    }
-  }
+  await sendRenderedMessage(cfg().telegramToken, chatId, text);
 }
 
 export async function sendTelegramFile(
@@ -65,18 +47,19 @@ export async function sendTelegramFile(
   const token = cfg().telegramToken;
   switch (type) {
     case "voice":
-      return sendTelegramVoice(token, Number(chatId), filePath);
+      return sendTelegramVoiceApi(token, Number(chatId), filePath);
     case "photo":
-      return sendTelegramPhoto(token, Number(chatId), filePath);
+      return sendTelegramPhotoApi(token, Number(chatId), filePath);
     default:
-      return sendTelegramFile(token, Number(chatId), filePath);
+      return sendTelegramFileApi(token, Number(chatId), filePath);
   }
 }
 
 export async function reactTelegram(chatId: string | number, messageId: number, emoji: string): Promise<void> {
-  await tg("setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] })
-    .catch(() => {});
+  await tg("setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] }).catch(() => {});
 }
+
+export { answerCallbackQuery, resolveButtonId };
 
 export function telegramTyping(chatId: string | number): { stop: () => void } {
   let stopped = false;
@@ -99,7 +82,7 @@ export async function telegramMe(): Promise<string> {
 }
 
 export async function setTelegramWebhook(url: string, secret: string): Promise<void> {
-  await tg("setWebhook", { url, secret_token: secret, allowed_updates: ["message", "edited_message"] });
+  await tg("setWebhook", { url, secret_token: secret, allowed_updates: ["message", "edited_message", "callback_query"] });
 }
 
 export async function deleteTelegramWebhook(): Promise<void> {
@@ -124,7 +107,7 @@ export async function startTelegramPolling(
       const updates: TgUpdate[] = await tg("getUpdates", {
         offset: getOffset(),
         timeout: 25,
-        allowed_updates: ["message", "edited_message"],
+        allowed_updates: ["message", "edited_message", "callback_query"],
       }) ?? [];
       conflictLogged = false;
       for (const u of updates) {

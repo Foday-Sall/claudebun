@@ -89,3 +89,10 @@ export async function setReaction(
     reaction: [{ type: "emoji", emoji }],
   }).catch(() => {});
 }
+
+export async function answerCallbackQuery(token: string, callbackQueryId: string, text?: string): Promise<void> {
+  await callTelegramApi(token, "answerCallbackQuery", {
+    callback_query_id: callbackQueryId,
+    ...(text ? { text } : {}),
+  }).then(() => undefined).catch(() => {});
+}

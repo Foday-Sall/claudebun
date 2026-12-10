@@ -279,13 +279,13 @@ describe("PreToolUse hook end-to-end (spawned exactly like Claude Code does)", (
     expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
-  test.skipIf(!linux)("Write to an ordinary file → no opinion (exit 0, no output)", () => {
+  test.skipIf(!linux)("Write to an ordinary file → confirmation required (fail closed)", () => {
     const { code, out } = runHook(
       { tool_name: "Write", tool_input: { file_path: join(ROOT, "src", "format.ts"), content: "x" } },
       { CLAUDEBUN_PORT: "1", CLAUDEBUN_INTERNAL_SECRET: "x", CLAUDEBUN_CHAT_KEY: "whatsapp:12345" },
     );
     expect(code).toBe(0);
-    expect(out).toBe("");
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
   test.skipIf(!linux)("banned command is denied even with the gate off (no port)", () => {

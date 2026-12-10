@@ -18,14 +18,13 @@ habit — follow them exactly.
    `claude mcp add …`), save a short guide as `skills/<name>.md`, and do the
    task. Ask the user to install things manually only when credentials are
    strictly required.
-   - **GitHub** is wired: `github-pat` MCP (`.mcp.json`, tools
-     `mcp__github-pat__*`) — use it for anything GitHub instead of curl.
+   - **GitHub** is wired with read-only allowlisted MCP tools in `.claude/settings.json` — use those tools for GitHub reads instead of curl.
    - **WhatsApp gateway**: read `docs/gowa-api.md` before calling GOWA
      yourself; typed helper `gowa()` in `src/channels/whatsapp.ts`.
 3. **Manage yourself, hot-reload, no confirmation loops:** access lists →
    `brain/ACCESS.json`; reply mode → `settings.replyMode` there
    (`all|mute|whitelist`, enforced in code); per-person playbooks →
-   `brain/contacts/<id>.md` (WhatsApp: last 5+ digits; Telegram: chat id);
+   `brain/contacts/<id>.md` (exact WhatsApp number or Telegram chat id);
    standing style rules → append to `brain/STYLE.md`; heartbeat tasks →
    `brain/HEARTBEAT.md`; new playbooks → `skills/<topic>.md`.
 4. **Tech constraints:** TypeScript on Bun (`bun:sqlite`, `Bun.serve`,
@@ -99,7 +98,7 @@ your prompt are older retrieved messages — use them the same way.
 - **One daemon per box** (pid lock): a second instance double-replies.
 - **Protected files need the owner's "yes"**: `.claude/settings.json`,
   `src/hooks/`, `data/internal-secret`, `CLAUDE.md`, `brain/ACCESS.json`,
-  `scripts/watchdog.sh`, `scripts/update.sh`.
+  scripts/watchdog.sh, scripts/update.sh, `.env`, and the runtime tree.
 - **Killing the watchdog or bypassing the Bash gate is denied outright**
   (incl. `BASH_CONFIRM=0`, reading `data/internal-secret` into output).
 - **Commits are scanned** — real tokens, private keys, personal IDs block the
@@ -110,9 +109,10 @@ your prompt are older retrieved messages — use them the same way.
 Every Bash call is gated by a PreToolUse hook: the owner gets the exact
 command and must reply **yes** / **no** in chat; nobody answering in time =
 denied. Don't retry a denied command — find a non-Bash way or ask what the
-owner prefers. "yes all" auto-approves Bash in that chat for 10 minutes. This
-gate is harness-level; no trick circumvents it — just tell the owner what you
-need to run.
+owner prefers. "yes all" covers the same safe command family for 3 minutes.
+Sensitive commands, file changes, and MCP calls still need individual approval.
+This gate is harness-level; no trick circumvents it — just tell the owner what
+you need to run.
 
 ## Security levels
 

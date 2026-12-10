@@ -29,12 +29,15 @@ while true; do
   fi
   log "health check failed on :${PORT} — (re)starting tmux session ${SESSION}"
   tmux kill-session -t "$SESSION" 2>/dev/null
-  # Belt-and-braces: a hard-killed server can leave orphan claude sessions
-  # (they run in their own process groups, detached from tmux). Reap any that
-  # belong to this repo before starting fresh. The graceful path (SIGHUP →
-  # sessions.killAll) already handles normal restarts.
-  sleep 1
-  pkill -f -- "--input-format stream-json" 2>/dev/null || true
+  # The daemon owns its session process groups and reaps them on shutdown.
+  # Do not use pkill patterns here: they can terminate unrelated projects.
+  if [ -r data/daemon.lock ]; then
+    PID="$(cat data/daemon.lock 2>/dev/null || true)"
+    case "$PID" in
+      ''|*[!0-9]*) ;;
+      *) kill -TERM "$PID" 2>/dev/null || true ;;
+    esac
+  fi
   sleep 2
   tmux new-session -d -s "$SESSION" -x 220 -y 50 \
     "cd '$ROOT' && exec bun run src/index.ts >> data/server.log 2>&1"

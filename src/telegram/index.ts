@@ -13,10 +13,19 @@ export {
   setTyping,
   editMessage,
   setReaction,
+  answerCallbackQuery,
 } from "./api";
 export {
   sendMessage,
   sendFile,
   sendVoice,
   sendPhoto,
+  sendRenderedMessage,
+  extractReactionDirective,
+  extractFileDirectives,
+  extractVoiceDirectives,
+  extractButtonsDirective,
+  resolveButtonId,
+  editMessageText,
+  deleteMessage,
 } from "./sender";

@@ -62,25 +62,20 @@ export function saveAccess(a: Access): void {
 
 /**
  * WhatsApp sender IDs arrive as full JIDs (2201234567@s.whatsapp.net), so
- * entries are full numbers: exact match, or the same number with a short
- * country-code prefix (≤3 digits). Telegram chat IDs match exactly.
+ * entries are full international numbers and must match exactly. Telegram
+ * chat IDs match exactly as well.
  */
 export function classifySender(channel: "whatsapp" | "telegram", senderId: string): Role | null {
   if (!senderId) return null;
   const access = loadAccess();
   if (channel === "whatsapp") {
     const local = senderId.split("@")[0];
-    // Exact number, or the same number with a short country-code prefix. A bare
-    // suffix match would let a short entry admit any number that ends with it
-    // (e.g. entry "552116" matching 9552116 or 1552116). Entries must be the
-    // full number (≥8 digits) — see brain/ACCESS.example.json.
-    const tailMatch = (list: string[]) =>
-      list.some((raw) => {
-        const e = raw.replace(/@\S+$/, "");
-        return e.length >= 8 && (local === e || (local.endsWith(e) && local.length - e.length <= 3));
-      });
-    if (tailMatch(access.admins.whatsapp)) return "admin";
-    if (tailMatch(access.guests.whatsapp)) return "guest";
+    const exactMatch = (list: string[]) => list.some((raw) => {
+      const e = raw.replace(/@\S+$/, "");
+      return e.length >= 8 && local === e;
+    });
+    if (exactMatch(access.admins.whatsapp)) return "admin";
+    if (exactMatch(access.guests.whatsapp)) return "guest";
     return null;
   }
   const id = String(senderId);
@@ -193,9 +188,8 @@ export function loadBrain(): Brain {
 
 
 /**
- * Per-sender playbook: brain/contacts/<tail>.md. WhatsApp matches on the tail
- * of the local part (longest entry wins, ≥5 digits); Telegram matches the
- * exact chat id. Hot-reloaded, one file per person — "how to reply to each".
+ * Per-sender playbook: brain/contacts/<id>.md. Both channels use exact sender
+ * IDs, preventing a short suffix from matching an unrelated number.
  */
 export function contactProfile(channel: "whatsapp" | "telegram", senderId: string): { file: string; content: string } | null {
   if (!senderId) return null;
@@ -210,10 +204,8 @@ export function contactProfile(channel: "whatsapp" | "telegram", senderId: strin
   let best: string | null = null;
   for (const f of names) {
     const id = f.replace(/\.md$/, "");
-    const ok = channel === "whatsapp"
-      ? id.length >= 5 && local.endsWith(id)
-      : id === local;
-    if (ok && (!best || id.length > best.replace(/\.md$/, "").length)) best = f;
+    const ok = id === local;
+    if (ok) best = f;
   }
   if (!best) return null;
   try {

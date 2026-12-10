@@ -3,7 +3,7 @@
  * protocol (/internal/confirm), and both channel webhooks. Constant-time
  * secret compares; bodies are size-capped.
  */
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { cfg, VERSION } from "./config";
 import { internalSecret } from "./claude";
 import { getLevel } from "./security";
@@ -27,6 +27,12 @@ async function readJsonCapped(req: Request): Promise<any> {
   try { return JSON.parse(text); } catch { return null; }
 }
 
+async function readTextCapped(req: Request): Promise<string | null> {
+  if (Number(req.headers.get("content-length") ?? "0") > MAX_BODY) return null;
+  const text = await req.text();
+  return text.length <= MAX_BODY ? text : null;
+}
+
 export interface HttpDeps {
   pipeline: Pipeline;
   onWhatsAppEvent: (data: any) => string;
@@ -37,12 +43,15 @@ export function startHttp(h: HttpDeps): Bun.Server {
   const { pipeline } = h;
   return Bun.serve({
     port: cfg().port,
-    hostname: "0.0.0.0",
+    hostname: cfg().host,
     async fetch(req: Request): Promise<Response> {
       const url = new URL(req.url);
       try {
         if (req.method === "GET" && url.pathname === "/health") {
-          return Response.json({ ok: true, version: VERSION, security: getLevel() });
+          const internal = safeEq(req.headers.get("x-internal-secret") ?? "", internalSecret());
+          return internal
+            ? Response.json({ ok: true, version: VERSION, security: getLevel() })
+            : Response.json({ ok: true });
         }
         // PreToolUse hook protocol: POST a command → we message the chat →
         // the owner's "yes" resolves the pending id → the hook polls it.
@@ -56,9 +65,12 @@ export function startHttp(h: HttpDeps): Bun.Server {
             if (!chatKey.includes(":") || !command) return new Response("bad request", { status: 400 });
             // Gate disabled → hook defers to Claude Code's normal permission rules
             if (!cfg().bashConfirm) return Response.json({ decision: "allow" });
-            // "yes all" window — but never for protected-file edits
-            const protectedEdit = String(body?.description ?? "").startsWith("protected file");
-            if (!protectedEdit && autoApproved(chatKey)) return Response.json({ decision: "allow" });
+            // "yes all" only covers the same safe Bash command family. File
+            // edits and MCP calls always require an individual confirmation.
+            const description = String(body?.description ?? "");
+            if (!description.startsWith("file change") && !description.startsWith("GitHub MCP") && autoApproved(chatKey, command)) {
+              return Response.json({ decision: "allow" });
+            }
             const p = createConfirm(chatKey, command,
               typeof body?.description === "string" ? body.description.slice(0, 200) : undefined);
             // Delivery failure is fine — the request times out and denies.
@@ -72,11 +84,16 @@ export function startHttp(h: HttpDeps): Bun.Server {
           });
         }
         if (req.method === "POST" && url.pathname === "/webhook/whatsapp") {
-          const token = url.searchParams.get("token") ?? req.headers.get("x-webhook-token") ?? "";
-          if (!cfg().webhookToken || !safeEq(token, cfg().webhookToken)) {
+          const body = await readTextCapped(req);
+          if (body === null) return new Response("bad json", { status: 400 });
+          const token = req.headers.get("x-webhook-token") ?? "";
+          const signature = req.headers.get("x-hub-signature-256") ?? "";
+          const expected = `sha256=${createHmac("sha256", cfg().webhookToken).update(body).digest("hex")}`;
+          if (!cfg().webhookToken || (!safeEq(token, cfg().webhookToken) && !safeEq(signature, expected))) {
             return new Response("forbidden", { status: 401 });
           }
-          const data = await readJsonCapped(req);
+          let data: any;
+          try { data = JSON.parse(body); } catch { data = null; }
           if (!data) return new Response("bad json", { status: 400 });
           const status = h.onWhatsAppEvent(data);
           return new Response(status, { status: 200 });

@@ -5,7 +5,8 @@
  * PreToolUse hook (src/hooks/bash-confirm.ts) asks THIS server, which sends
  * the owner a chat message; the command only runs after an explicit reply
  * ("yes" / "y" / "approve"). No reply within CONFIRM_TIMEOUT_MS → denied.
- * "yes all" additionally auto-approves Bash in that chat for 10 minutes.
+ * ("yes all" additionally auto-approves the same safe Bash command family in
+ * that chat briefly.
  *
  * This store is in-memory on purpose: if the server restarts mid-request the
  * hook's poll fails → deny (fail closed), never an unconfirmed execution.
@@ -23,10 +24,17 @@ export interface PendingConfirm {
 }
 
 const pendings = new Map<string, PendingConfirm>();
-/** chatKey → epoch ms until which Bash calls are auto-approved ("yes all"). */
-const autoUntil = new Map<string, number>();
+/** chatKey → scoped auto-approval window ("yes all"). */
+const autoUntil = new Map<string, { until: number; family: string }>();
 
-export const AUTO_APPROVE_WINDOW_MS = 10 * 60_000;
+export const AUTO_APPROVE_WINDOW_MS = 3 * 60_000;
+
+const ALWAYS_CONFIRM = /(?:^|\s)(?:rm|git\s+push|pkill|kill|systemctl|chmod|chown)(?:\s|$)|[|;&<>]/i;
+
+function commandFamily(command: string): string {
+  const first = command.trim().replace(/^env\s+/, "").split(/\s+/)[0] ?? "";
+  return first.toLowerCase();
+}
 
 let seq = 0;
 export function createConfirm(chatKey: string, command: string, description?: string): PendingConfirm {
@@ -73,23 +81,28 @@ export function pendingCount(chatKey: string): number {
 /** "yes all": approve every pending request and open the auto-approve window. */
 export function approveAll(chatKey: string, now = Date.now()): number {
   let n = 0;
+  let family = "";
   for (const p of pendings.values()) {
-    if (p.chatKey === chatKey && p.state === "pending") { p.state = "allowed"; n++; }
+    if (p.chatKey === chatKey && p.state === "pending" && !ALWAYS_CONFIRM.test(p.command)) {
+      p.state = "allowed";
+      family ||= commandFamily(p.command);
+      n++;
+    }
   }
-  autoUntil.set(chatKey, now + AUTO_APPROVE_WINDOW_MS);
+  if (family) autoUntil.set(chatKey, { until: now + AUTO_APPROVE_WINDOW_MS, family });
   return n;
 }
 
-/** True when a prior "yes all" is still in effect for this chat. */
-export function autoApproved(chatKey: string, now = Date.now()): boolean {
-  const until = autoUntil.get(chatKey) ?? 0;
-  if (until > now) return true;
-  if (until) autoUntil.delete(chatKey);
+/** True when a prior "yes all" covers this safe command family. */
+export function autoApproved(chatKey: string, command = "", now = Date.now()): boolean {
+  const entry = autoUntil.get(chatKey);
+  if (entry && entry.until > now && (!command || (entry.family === commandFamily(command) && !ALWAYS_CONFIRM.test(command)))) return true;
+  if (entry && entry.until <= now) autoUntil.delete(chatKey);
   return false;
 }
 
 export function autoApproveRemainingMs(chatKey: string, now = Date.now()): number {
-  return Math.max(0, (autoUntil.get(chatKey) ?? 0) - now);
+  return Math.max(0, (autoUntil.get(chatKey)?.until ?? 0) - now);
 }
 
 /** Mark pendings as timed out; returns them (the caller notifies the user). */

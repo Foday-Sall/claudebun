@@ -141,8 +141,8 @@ describe("admission", () => {
       guests: { whatsapp: [], telegram: [] },
       settings: { replyMode: "all" },
     });
-    // same number with a short country prefix is still the same person
-    expect(classifySender("whatsapp", "01000000001@s.whatsapp.net")).toBe("admin");
+    // leading-digit variants are strangers; admin IDs must be exact
+    expect(classifySender("whatsapp", "01000000001@s.whatsapp.net")).toBeNull();
     // a number sharing the suffix but with a 4+ digit prefix is a DIFFERENT number
     expect(classifySender("whatsapp", "99991000000001@s.whatsapp.net")).toBeNull();
     expect(admitSender("whatsapp", "1112223333@s.whatsapp.net").allowed).toBe(true);

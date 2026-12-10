@@ -4,7 +4,7 @@
  * channels: "OK: …" or "ALERT: …".
  */
 import { runClaude } from "./claude";
-import { logMessage } from "./db";
+import { logMessage, pruneQueue, pruneRetention } from "./db";
 import { loadAccess, loadBrain } from "./memory";
 import { redactSecrets } from "./guard";
 import { sendTelegram } from "./channels/telegram";
@@ -23,6 +23,8 @@ function heartbeatChatKey(): string | undefined {
 }
 
 export async function runHeartbeat(): Promise<string> {
+  pruneQueue();
+  pruneRetention();
   const brain = loadBrain();
   if (!brain.heartbeat.trim()) return ""; // nothing to check: no model call
   const prompt = [

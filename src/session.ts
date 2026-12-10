@@ -44,6 +44,7 @@ export interface LiveInfo {
 interface PendingTurn {
   resolve: (r: ClaudeResult | null) => void;
   onProgress?: (note: string) => void;
+  onText?: (text: string) => void;
   timer: Timer;
   startedAt: number;
 }
@@ -288,6 +289,10 @@ export class ClaudeSessionManager {
       const blocks = j?.message?.content;
       if (Array.isArray(blocks)) {
         for (const b of blocks) {
+          if (b?.type === "text" && typeof b.text === "string" && s.pending?.onText) {
+            try { s.pending.onText(b.text); }
+            catch { /* listener error must not kill the stream */ }
+          }
           if (b?.type === "tool_use" && s.pending?.onProgress) {
             try { s.pending.onProgress(describeTool(b.name ?? "tool", b.input)); }
             catch { /* listener error must not kill the stream */ }
@@ -319,6 +324,7 @@ export class ClaudeSessionManager {
       };
       pending.resolve = finish;
       pending.onProgress = t.onProgress;
+      pending.onText = t.onText;
       pending.startedAt = Date.now();
       pending.timer = setTimeout(() => {
         finish({

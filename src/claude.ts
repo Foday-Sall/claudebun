@@ -27,6 +27,8 @@ export interface ClaudeTurn {
   brainHash?: string;
   /** Chat this turn belongs to — routes Bash confirmations to that chat. */
   chatKey?: string;
+  /** Optional streamed assistant text, used by channels that support live edits. */
+  onText?: (text: string) => void;
 }
 
 export interface ClaudeResult {
@@ -43,7 +45,8 @@ export interface ClaudeResult {
  * blocked by the permission system. CLAUDE_ADMIN_TOOLS overrides the default.
  */
 export const TOOLS_ADMIN =
-  process.env.CLAUDE_ADMIN_TOOLS ?? "Read,Edit,Write,Bash,mcp__github-pat,mcp__github-pat__*";
+  process.env.CLAUDE_ADMIN_TOOLS ??
+  "Read,Edit,Write,Bash,mcp__github-pat__search_code,mcp__github-pat__get_file_contents,mcp__github-pat__search_issues,mcp__github-pat__list_issues,mcp__github-pat__list_pull_requests,mcp__github-pat__get_pull_request,mcp__github-pat__list_commits";
 export const TOOLS_GUEST = "";
 export const GUEST_DENY =
   "Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,mcp__*";
@@ -55,7 +58,7 @@ export function toolArgs(role: Role): string[] {
 
 /** Files the model may never read, whatever any allowlist says (defense in depth). */
 export const DENIED_TOOLS =
-  "Read(.env),Read(**/.env),Read(**/.env.*),Read(~/.claude.json),Read(~/.ssh/**),Read(**/.git-credentials*)";
+  "Read(.env),Read(**/.env),Read(**/.env.*),Edit(.env),Edit(**/.env),Write(.env),Write(**/.env),Read(~/.claude.json),Read(~/.ssh/**),Read(**/.git-credentials*)";
 
 export function buildClaudeArgs(t: ClaudeTurn): string[] {
   const c = cfg();
@@ -140,10 +143,14 @@ export function scrubbedEnv(): Record<string, string> {
  * Carries the Bash-confirmation routing vars when a chat is known — the
  * PreToolUse hook (src/hooks/) uses them to ask that chat for its "yes". */
 export function envFor(role: Role, chatKey?: string): Record<string, string> {
-  const env = role === "admin" ? { ...process.env } : scrubbedEnv();
+  const env: Record<string, string> = role === "admin"
+    ? Object.fromEntries(["PATH", "HOME", "TZ", "LANG", "GITHUB_PAT"]
+      .flatMap((key) => typeof process.env[key] === "string" ? [[key, process.env[key] as string]] : []))
+    : scrubbedEnv();
+  // Test-only fake Claude CLI switch; never broadens the production allowlist.
+  if (process.env.FAKE_MODE !== undefined) env.FAKE_MODE = process.env.FAKE_MODE;
   if (cfg().bashConfirm) {
     env.CLAUDEBUN_PORT = String(process.env.CLAUDEBUN_PORT ?? String(cfg().port));
-    env.CLAUDEBUN_INTERNAL_SECRET = internalSecret();
     env.CLAUDEBUN_CHAT_KEY = chatKey ?? "";
     env.BASH_CONFIRM = process.env.BASH_CONFIRM ?? "1";
   }

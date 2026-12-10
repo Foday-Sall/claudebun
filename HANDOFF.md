@@ -1,109 +1,52 @@
-# HANDOFF — claudebun / claude-chat
+# HANDOFF — claudebun
 
-State as of 2026-12-10. Repo: github.com/Foday-Sall/claudebun (main @ 8bea907).
-Live: ubuntu@15.237.148.192:/home/ubuntu/claude-chat (same commit, systemd user
-unit `claude-chat.service` → scripts/watchdog.sh → tmux `claude-chat` →
-`bun run src/index.ts`, port 4000). All work below is shipped, tested (136/136)
-and running on the VPS.
+This document describes the repository and deployment workflow without storing live hostnames, IP addresses, usernames, tokens, or private chat IDs. Keep machine-specific values in the local `.env`, `brain/ACCESS.json`, and the deployment host’s secret store.
 
 ## What this system is
 
-Personal AI agent bridge: WhatsApp (GOWA REST, docker container `claude-whatsapp-gowa`)
-+ Telegram (own long-polling via BOT token, `src/channels/telegram.ts`). Bun +
-TypeScript, `bun:sqlite` (data/agent.db), zero npm deps, zero build steps.
-Messages → durable SQLite queue → per-chat serial workers → persistent
-stream-json claude sessions (warm, auto-compacted after ~30 turns).
+Claudebun is a Bun and TypeScript bridge between WhatsApp through GOWA, Telegram, and local Claude Code sessions. Messages enter a durable SQLite queue, are processed by per-chat workers, and are delivered through persistent stream-json sessions.
 
-## Architecture after the v1.7 refactor (commit 8bea907)
+## Main components
 
-```
-src/index.ts        boot: env, fail-closed ACCESS.json check, plugin sweep,
-                   daemon lock, telegram polling start, signal handlers
-src/server.ts       59-line composition root (deps → pipeline → intakes → http)
-src/pipeline.ts     durable queue, deliver(), delta brain push, compaction,
-                   SCHEDULE extraction, Bash-confirm answers, admit()
-src/whatsapp-intake.ts  GOWA events: validate → enqueue → "ok" (ack in ms)
-src/telegram-intake.ts  TG updates (poll or webhook) → enqueue
-src/http.ts         Bun.serve: /health, /internal/confirm, both webhooks
-src/scheduler-loop.ts   fires due SCHEDULE tasks into chat queues
-src/session.ts      warm claude sessions (spawn args, brainHash+contactHash)
-src/claude.ts       one-shot `claude -p`, model routing (chit-chat → haiku)
-src/enforce.ts      hard rules in code (see below)
-src/plugin-ban.ts   claude.ai-synced channel-plugin detection + physical removal
-src/hooks/          PreToolUse Bash-confirmation gate (fail-closed)
-src/guard.ts        outbound secret/PII redaction (redactSecrets)
-scripts/secret-scan  pre-commit + CI secret gate
-```
+- `src/index.ts` starts the daemon, validates access, removes banned channel plugins, and owns the daemon lock.
+- `src/server.ts` composes the pipeline, scheduler, channel intakes, and HTTP server.
+- `src/http.ts` serves health, internal confirmation, and channel webhook routes.
+- `src/session.ts` manages warm Claude sessions and process-tree cleanup.
+- `src/claude.ts` builds Claude arguments and a least-privilege child environment.
+- `src/enforce.ts` contains hard-deny rules, protected-path checks, and the daemon lock.
+- `src/plugin-ban.ts` detects and removes synced channel plugins with containment checks.
+- `src/hooks/` implements the fail-closed confirmation hook.
+- `src/guard.ts` redacts credentials and personal identifiers from outbound text.
+- `src/db.ts` owns SQLite storage, queue deduplication, and retention pruning.
 
-## Everything enforced in CODE (never just prose)
+## Security controls
 
-1. **Channel plugins banned** — static list (telegram@claude-plugins-official,
-   whatsapp@gowa) forced off via `--settings` on EVERY claude spawn
-   (pluginSettingsArg), plus content-based detection of claude.ai-synced
-   plugins (random UUID names) whose manifest mentions telegram/whatsapp/
-   grammy/gowa/messaging bridge → directory deleted on boot + manifest pruned.
-   Hook hard-denies install/enable commands. This fixed the "second text never
-   gets a reply" bug (a synced TG bridge plugin was stealing getUpdates → 409).
-2. **Single daemon** — data/daemon.lock pid file; second start refuses.
-3. **Protected files** (.claude/settings.json, CLAUDE.md, brain/ACCESS.json,
-   data/internal-secret, src/hooks/, scripts/watchdog.sh, scripts/update.sh) —
-   edits require the owner's in-chat "yes" (PreToolUse hook, fail-closed).
-4. **Bash gate** — every Bash call POSTs to /internal/confirm (x-internal-secret),
-   chat gets the exact command, yes/no/yes-all (10 min) resolves it; timeout =
-   deny. BASH_CONFIRM=0 and secret reads are hard-denied.
-5. **Outbound scrubbing** — tokens (ghp_, sk-, xoxb-), private keys, the
-   daemon-hook shared secret (any encoding), admin phone/chat ids redacted from
-   every reply AND from confirmation prompts. Pre-commit + CI scan commits.
-6. **Watchdog circuit breaker** — chats with repeated claude timeouts are
-   refused until cooldown//new; whole process tree killed on timeout.
-7. **Fail-closed admission** — empty/placeholder brain/ACCESS.json → daemon
-   refuses to start; strangers rate-limited; replyMode all/mute/whitelist.
+1. Every Bash, Edit, Write, NotebookEdit, and GitHub MCP call from a bot session requires an in-chat approval. The hook fails closed when the service is unavailable.
+2. File changes default to confirmation. `.env`, runtime code, scripts, access data, hook code, and settings are protected.
+3. Admin child processes receive only `PATH`, `HOME`, `TZ`, `LANG`, and the read-only GitHub credential when configured. The hook reads `data/internal-secret` directly.
+4. Synced plugin names are validated as safe single path segments and checked with real paths before deletion.
+5. Hard-deny matching normalizes shell quoting and blocks watchdog kills, gate bypasses, nested Claude launches, and channel-plugin activation.
+6. `yes all` lasts three minutes, applies only to the same safe command family, and never covers sensitive commands, file changes, or MCP calls.
+7. WhatsApp webhooks use a header token or GOWA HMAC-SHA256 signature. Secrets are not placed in URLs.
+8. Public `/health` returns only `{ "ok": true }`. Version and security details require the internal secret.
+9. Message and upload metadata are pruned by the configured retention periods during heartbeat runs.
+10. Update and watchdog scripts stop only the daemon PID. They do not use broad command-line pattern kills.
 
-## Perf fixes in v1.7 (all measured)
+## Deployment
 
-- **Recall was scanning every chat's history**: FTS now stores
-  `chat_key = "channel:chatId"` and recall filters INSIDE the MATCH expression
-  (`chat_key:"telegram:123" AND (...)`). Benchmark on 100k messages:
-  79ms → 2.3ms hit case, 79ms → 0.06ms no-hit. Real VPS DB: 0.5ms. Migration
-  `fts_v3` rebuilds the index on first boot after pull (messages table is the
-  source of truth — nothing lost; VPS verified 190=190).
-- **Whole-brain resend on any change**: warm sessions now get ONLY the changed
-  block — brain (facts/memory/style) XOR contact playbook; nothing changed →
-  no push at all; summary never rides the delta (compaction respawns instead).
-- **CLAUDE.md trimmed** 11.9KB → 7.1KB (~3k → ~1.7k tokens saved per session),
-  every rule kept, duplicated plugin sections merged.
+1. Copy `.env.example` to `.env` and set unique webhook, Telegram, and GOWA credentials. Do not use the example GOWA password.
+2. Put the owner’s exact WhatsApp and Telegram IDs in `brain/ACCESS.json`.
+3. Keep `PORT` private to the Docker bridge or a host firewall. If binding `0.0.0.0`, allow SSH and deny public access to the daemon port.
+4. Start GOWA with `docker compose up -d gowa`. Compose configures signed webhook delivery.
+5. Run `bun test` before enabling the watchdog.
+6. Run `scripts/install.sh` on the deployment host to install the watchdog and heartbeat schedule.
 
-## Operating it
+## Operations
 
-- Deploy from anywhere: push to GitHub, then on VPS:
-  `cd ~/claude-chat && bash scripts/update.sh` (pulls, runs `bun test`,
-  restarts only if green; git remote needs a valid PAT once, see below).
-  In-chat: `/update` does the same. Watch `data/update.log`.
-- Logs: `data/server.log` (daemon), `data/watchdog.log` (restarts),
-  `journalctl --user -u claude-chat -f`.
-- Tests: `bun test` (136, incl. end-to-end hook + confirm-flow + FTS + delta).
-- Secrets: `.env` (PORT=4000, TELEGRAM_BOT_TOKEN, TELEGRAM_MODE=poll,
-  WEBHOOK_TOKEN, GITHUB_PAT), `data/internal-secret` (auto-generated),
-  `brain/ACCESS.json` is gitignored (real admin ids).
-- GitHub deploys need a PAT: `git remote set-url origin
-  https://x-access-token:<PAT>@github.com/Foday-Sall/claudebun.git` (set it,
-  pull, then clear it back to the plain URL to keep the token off disk).
+- Tests: `bun test`
+- Manual update: `bash scripts/update.sh`
+- Pair WhatsApp: `bash scripts/pair.sh <full-international-number>`
+- Logs: `data/server.log`, `data/watchdog.log`, and `data/update.log`
+- Local health: `curl -s http://127.0.0.1:${PORT:-4000}/health`
 
-## Known open items
-
-- Files still over the 150-line guideline (acceptable, one responsibility
-  each): pipeline.ts (~500, the deliver path), commands.ts (586), db.ts (~460),
-  memory.ts (~374), session.ts (~365). server.ts itself went 819 → 59.
-- The claude.ai account re-syncs the Telegram plugin periodically; the boot
-  sweep deletes it on every daemon start (log line: "[security] removed
-  channel-capable synced plugin…"). Working as designed.
-- Telegram 409s: gone since the plugin ban (frozen count in server.log);
-  if they return, look for another getUpdates consumer with the same token.
-- `~/.claude/settings.json` still has egm@egm and ecc@ecc enabled — verified
-  not channel pollers; harmless so far.
-
-## Test the phone flow after any deploy
-
-Send 2–3 texts in a row on Telegram AND WhatsApp: every one must reply.
-Check `curl -s localhost:4000/health` → `{"ok":true,"version":"1.6.0",…}` and
-`grep -c 409 data/server.log` stays constant between two reads.
+Never commit `.env`, `brain/ACCESS.json`, `data/`, uploads, or live infrastructure facts. Rotate any credential that appears in chat, logs, shell history, or a repository.

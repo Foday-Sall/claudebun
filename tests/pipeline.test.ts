@@ -69,9 +69,9 @@ function makeServer(opts: {
 }
 
 async function postWa(server: ServerHandle, payload: unknown, token = "test-hook-token") {
-  return fetch(`http://localhost:${server.port}/webhook/whatsapp?token=${token}`, {
+  return fetch(`http://localhost:${server.port}/webhook/whatsapp`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-webhook-token": token },
     body: JSON.stringify(payload),
   });
 }

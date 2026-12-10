@@ -56,8 +56,12 @@ done
 if ! curl -sf -u "${GOWA_BASIC_AUTH_USER:-admin}:${GOWA_BASIC_AUTH_PASSWORD:-}" \
      "${GOWA_URL:-http://127.0.0.1:3011}/devices" >/dev/null 2>&1 \
    && command -v docker >/dev/null 2>&1; then
-  log "starting GOWA WhatsApp bridge (docker compose)…"
-  docker compose up -d 2>/dev/null || docker-compose up -d || warn "GOWA did not start — check docker"
+  if [ -z "${GOWA_BASIC_AUTH_PASSWORD:-}" ] || [ "${GOWA_BASIC_AUTH_PASSWORD:-}" = "changeme" ]; then
+    warn "GOWA_BASIC_AUTH_PASSWORD is empty or still the example value — refusing to start GOWA"
+  else
+    log "starting GOWA WhatsApp bridge (docker compose)…"
+    docker compose up -d 2>/dev/null || docker-compose up -d || warn "GOWA did not start — check docker"
+  fi
 fi
 
 # --- Tests (dev only — skipped when tests/ is absent) --------------------------
@@ -133,6 +137,7 @@ fi
 
 # --- Next steps ---------------------------------------------------------------------
 log "done. Next steps:"
+echo "  0) firewall: allow SSH, deny public access to PORT (${PORT:-4000}); GOWA reaches it through Docker"
 echo "  1) edit .env (TELEGRAM_BOT_TOKEN from @BotFather, GOWA_BASIC_AUTH_PASSWORD)"
 echo "  2) pair WhatsApp with a CODE (no QR):  bash scripts/pair.sh <your-number>"
 echo "  3) put your number/chat-id in brain/ACCESS.json admins"

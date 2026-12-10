@@ -24,8 +24,11 @@ mkdir -p data
     echo "no local tests/ — skipping suite, restarting server"
   fi
   tmux kill-session -t claude-chat 2>/dev/null || true
-  pkill -f "bun run src/index.ts" 2>/dev/null || true
-  # Orphaned claude sessions from a hard kill (graceful SIGHUP handles the rest).
-  sleep 1
-  pkill -f -- "--input-format stream-json" 2>/dev/null || true
+  if [ -r data/daemon.lock ]; then
+    PID="$(cat data/daemon.lock 2>/dev/null || true)"
+    case "$PID" in
+      ''|*[!0-9]*) ;;
+      *) kill -TERM "$PID" 2>/dev/null || true ;;
+    esac
+  fi
 } >> data/update.log 2>&1

@@ -191,7 +191,7 @@ that matters is **also enforced in code**:
   bot-spawned Claude session fires a `PreToolUse` hook (`src/hooks/`,
   registered in `.claude/settings.json`) that messages the chat with the
   exact command. Nothing runs until the owner replies **yes** — **no**
-  refuses, **yes all** opens a 10-minute auto-approve window, and silence
+  refuses, **yes all** opens a 3-minute window for the same safe command family, and silence
   denies after `CONFIRM_TIMEOUT_MS` (default 4 min). The gate fails CLOSED:
   server down, hook crash, or missing bun → deny. It cannot be prompted
   away — Claude Code itself enforces the hook decision.
@@ -310,10 +310,9 @@ must personalize:
 strangers rate-limited) · `mute` (guests silenced, admins always through).
 Change it from chat with `/replymode all` — no restart.
 
-WhatsApp entries are FULL numbers without `+` (e.g. `1000000001`) — the
-same number with a short country-code prefix still matches, but a different
-number that merely shares a suffix never does. Telegram entries are exact
-chat ids. Edits apply on the next message — no restart.
+WhatsApp entries are FULL numbers without `+` (e.g. `1000000001`) and must
+match exactly. Telegram entries are exact chat ids. Edits apply on the next
+message — no restart.
 
 ## Updating
 

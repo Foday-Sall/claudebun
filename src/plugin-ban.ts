@@ -7,13 +7,19 @@
  * delete the plugin directory — a missing dir cannot load, whatever the
  * settings files say. node: builtins only (also imported by hooks).
  */
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { BANNED_PLUGINS } from "./enforce";
 
 /** Anything that smells like a messaging-channel bridge is a banned plugin. */
 const CHANNEL_PLUGIN_RE = /telegram|whatsapp|grammy|gowa|messaging bridge/i;
+const SAFE_PLUGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function inside(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
 
 export interface SyncedPluginHit {
   /** plugin directory on disk (the thing to delete) */
@@ -45,8 +51,18 @@ export function findChannelSyncedPlugins(claudeHome = join(homedir(), ".claude")
     for (const p of manifest?.plugins ?? []) {
       const name = String(p?.name ?? "");
       if (!name || !CHANNEL_PLUGIN_RE.test(`${name} ${p?.description ?? ""}`)) continue;
+      // Manifest content is attacker-influenceable. A plugin name must be one
+      // filesystem segment before it is ever joined to the deletion root.
+      if (!SAFE_PLUGIN_NAME.test(name)) continue;
       const key = `${name}@${p?.marketplaceName ?? "anthropic-plugin-directory"}`;
-      hits.push({ dir: join(root, group, name), key, groupManifest: manifestPath, name });
+      const dir = resolve(root, group, name);
+      if (!inside(resolve(root), dir)) continue;
+      try {
+        if (!inside(realpathSync(root), realpathSync(dir))) continue;
+      } catch {
+        continue;
+      }
+      hits.push({ dir, key, groupManifest: manifestPath, name });
     }
   }
   return hits;

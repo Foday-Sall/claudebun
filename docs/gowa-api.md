@@ -117,7 +117,7 @@ Media files are **cleaned shortly after serving** — always trigger a fresh
 
 Global config (used by this project's `docker-compose.yml` CLI flags):
 
-- `--webhook <url>` / `WHATSAPP_WEBHOOK` — target URL (ours includes `?token=WEBHOOK_TOKEN`)
+- `--webhook <url>` / `WHATSAPP_WEBHOOK` — target URL (the secret is not placed in the URL)
 - `--webhook-events <list>` — e.g. `message,message.reaction,message.edited`
 - `--webhook-secret <secret>` / `WHATSAPP_WEBHOOK_SECRET` — signs payloads with
   HMAC-SHA256 in the `X-Hub-Signature-256: sha256=<hex>` header

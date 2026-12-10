@@ -7,7 +7,7 @@ import { cfg } from "./config";
 import { logMessage } from "./db";
 import { admit, isStranger } from "./pipeline";
 import type { Inbound, MediaSpec } from "./pipeline";
-import { reactTelegram, type TgUpdate } from "./channels/telegram";
+import { answerCallbackQuery, reactTelegram, resolveButtonId, type TgUpdate } from "./channels/telegram";
 
 export interface TgIntakeCtx {
   enqueueMessage: (chatKey: string, inb: Inbound, dedupe?: string) => void;
@@ -23,6 +23,30 @@ export async function handleTelegramUpdate(u: TgUpdate, ctx: TgIntakeCtx): Promi
 }
 
 async function handleTelegramUpdateInner(u: TgUpdate, ctx: TgIntakeCtx): Promise<void> {
+  if (u.callback_query) {
+    const query = u.callback_query;
+    const msg = query.message;
+    if (!msg?.chat?.id) {
+      await answerCallbackQuery(cfg().telegramToken, String(query.id), "This button is no longer available.");
+      return;
+    }
+    const chatId = String(msg.chat.id);
+    const gate = admit("telegram", chatId);
+    if (!gate.ok) {
+      await answerCallbackQuery(cfg().telegramToken, String(query.id), "Not authorized.");
+      return;
+    }
+    const label = resolveButtonId(String(query.data ?? ""));
+    await answerCallbackQuery(cfg().telegramToken, String(query.id), label ? undefined : "This button has expired.");
+    if (!label) return;
+    const senderName = String(query.from?.first_name ?? query.from?.username ?? chatId);
+    ctx.enqueueMessage(`telegram:${chatId}`, {
+      channel: "telegram", chatId, senderId: String(query.from?.id ?? chatId), senderName,
+      role: gate.role, text: `[button] ${label}`, media: [],
+      messageId: msg.message_id, threadId: msg.message_thread_id, callbackQueryId: String(query.id),
+    }, `telegram:${u.update_id}`);
+    return;
+  }
   const msg = u.message ?? u.edited_message;
   if (!msg) return;
   const chat = msg.chat ?? {};
@@ -81,5 +105,6 @@ async function handleTelegramUpdateInner(u: TgUpdate, ctx: TgIntakeCtx): Promise
   ctx.enqueueMessage(`telegram:${chatId}`, {
     channel: "telegram", chatId, senderId: String(msg.from?.id ?? chatId),
     senderName, role, text: editedPrefix + text, media, quote: replyTo,
+    messageId: msg.message_id, threadId: msg.message_thread_id,
   }, `telegram:${u.update_id}`);
 }

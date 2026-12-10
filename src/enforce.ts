@@ -53,6 +53,7 @@ export function sanitizeUserSettings(settingsPath: string): string[] {
 const PROTECTED_FILES = [
   ".claude/settings.json", // hook registration + permission lists
   "CLAUDE.md", // safety rules ("constitution")
+  ".env", // daemon credentials and executable configuration
   "data/internal-secret", // shared secret between daemon and hooks
   "brain/ACCESS.json", // who may talk to the bot (allowed chat IDs)
   "scripts/watchdog.sh", // keeps the daemon alive
@@ -104,16 +105,20 @@ const VIOLATIONS: Array<{ re: RegExp; reason: string }> = [
     reason: "channel plugins (telegram/whatsapp) are banned — the daemon owns the channels; a plugin poller causes the 409 war and stops the bot replying",
   },
   {
-    re: /"(?:telegram@claude-plugins-official|whatsapp@gowa)"\s*:\s*true/i,
+    re: /["']?(?:telegram@claude-plugins-official|whatsapp@gowa)["']?\s*:\s*true/i,
     reason: "enabling a banned channel plugin in settings — the daemon owns the channels",
   },
   {
-    re: /(systemctl\s+--user\s+(stop|kill|restart|disable)\s+[^|;&]*claude-chat|pkill[^|;&]*watchdog|kill[^|;&]*watchdog\.pid)/i,
+    re: /(systemctl\s+--user\s+(stop|kill|restart|disable)\s+[^|;&]*claude-chat|(?:pkill|kill)[^|;&]*(?:watchdog|claudebun|claude-chat)|kill\s+\$\([^)]*watchdog\.pid)/i,
     reason: "killing the watchdog is not allowed — it keeps the daemon alive",
   },
   {
     re: /BASH_CONFIRM=0|\bunset\s+BASH_CONFIRM\b/i,
     reason: "bypassing the Bash confirmation gate is not allowed",
+  },
+  {
+    re: /(?:^|[;&|\s])(?:env\s+)?(?:claude|claude-code)\b[^;&|]*--(?:dangerously-skip-permissions|allowedTools)/i,
+    reason: "nested Claude processes cannot be launched from a bot session",
   },
   {
     re: /\b(cat|head|tail|less|more|strings|xxd|od)\b[^|;&]*internal-secret/i,
@@ -124,7 +129,12 @@ const VIOLATIONS: Array<{ re: RegExp; reason: string }> = [
 /** Returns the violation if the command must be hard-denied, else null. */
 export function commandViolation(command: string): CommandViolation | null {
   if (!command) return null;
-  const cmd = command.slice(0, 2000);
+  // Shell permits adjacent quoted fragments to form one token (e.g.
+  // wat''chdog.sh). Remove quoting and escaped characters before matching so
+  // ordinary obfuscation cannot bypass the hard-deny categories.
+  const cmd = command.slice(0, 2000)
+    .replace(/\\([\\'"$`])/g, "$1")
+    .replace(/[\'"`]/g, "");
   return VIOLATIONS.find((v) => v.re.test(cmd)) ?? null;
 }
 

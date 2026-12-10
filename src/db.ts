@@ -463,6 +463,18 @@ export function pruneQueue(): void {
   } catch { /* prune is best-effort */ }
 }
 
+/** Keep chat history and upload metadata bounded in all-mode deployments. */
+export function pruneRetention(): void {
+  try {
+    const days = Math.max(1, parseInt(process.env.MESSAGE_RETENTION_DAYS ?? "90", 10) || 90);
+    const uploadDays = Math.max(1, parseInt(process.env.UPLOAD_RETENTION_DAYS ?? "30", 10) || 30);
+    const d = db();
+    d.query("DELETE FROM messages WHERE ts < datetime('now', ?)").run(`-${days} days`);
+    d.query("DELETE FROM messages_fts WHERE rowid NOT IN (SELECT id FROM messages)").run();
+    d.query("DELETE FROM uploads WHERE ts < datetime('now', ?)").run(`-${uploadDays} days`);
+  } catch { /* retention is best-effort; heartbeat remains available */ }
+}
+
 
 export function getMeta(key: string): string | null {
   const row = db().query("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | null;

@@ -1,5 +1,5 @@
 {
-  "enableAllProjectMcpServers": true,
+  "enableAllProjectMcpServers": false,
   "enabledPlugins": {
     "telegram@claude-plugins-official": false,
     "whatsapp@gowa": false
@@ -17,13 +17,22 @@
       "Bash(git diff:*)",
       "Bash(git log:*)",
       "Bash(git pull:*)",
-      "mcp__github-pat",
-      "mcp__github-pat__*"
+      "mcp__github-pat__search_code",
+      "mcp__github-pat__get_file_contents",
+      "mcp__github-pat__search_issues",
+      "mcp__github-pat__list_issues",
+      "mcp__github-pat__list_pull_requests",
+      "mcp__github-pat__get_pull_request",
+      "mcp__github-pat__list_commits"
     ],
     "deny": [
       "Read(.env)",
       "Read(**/.env)",
       "Read(**/.env.*)",
+      "Edit(.env)",
+      "Edit(**/.env)",
+      "Write(.env)",
+      "Write(**/.env)",
       "Read(~/.claude.json)",
       "Read(~/.ssh/**)",
       "Read(**/.git-credentials*)",
@@ -48,7 +57,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write|NotebookEdit",
+        "matcher": "Bash|Edit|Write|NotebookEdit|mcp__github-pat__.*",
         "hooks": [
           {
             "type": "command",

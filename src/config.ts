@@ -22,6 +22,7 @@ try {
 
 export interface Config {
   port: number;
+  host: string;
   webhookToken: string;
   telegramToken: string;
   telegramMode: "poll" | "webhook";
@@ -75,6 +76,7 @@ export function cfg(): Config {
   return {
     // 0 = ephemeral port (used by the test suite); NaN falls back to 4000
     port: Number.isFinite(portNum) && portNum >= 0 ? portNum : 4000,
+    host: env.BIND_HOST ?? "0.0.0.0",
     webhookToken: env.WEBHOOK_TOKEN ?? "",
     telegramToken: env.TELEGRAM_BOT_TOKEN ?? "",
     telegramMode: env.TELEGRAM_MODE === "webhook" ? "webhook" : "poll",

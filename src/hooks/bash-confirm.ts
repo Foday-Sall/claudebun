@@ -10,10 +10,8 @@
  *    - commands that enable/install a banned channel plugin, kill the
  *      watchdog, or bypass this gate are denied OUTRIGHT — the owner's
  *      "yes" cannot override them;
- *    - Edit/Write/NotebookEdit on protected files (.claude/settings.json,
- *      src/hooks/, data/internal-secret, CLAUDE.md, brain/ACCESS.json,
- *      scripts/watchdog.sh, scripts/update.sh) go through the same chat
- *      confirmation as Bash commands.
+ *    - every Edit/Write/NotebookEdit and GitHub MCP call from a bot session
+ *      goes through the same chat confirmation as Bash commands.
  *
  * Flow (identical for Bash commands and protected-file edits):
  *   1. Claude wants a tool → this hook fires with the call on stdin.
@@ -29,11 +27,12 @@
  * (a pure node:builtin module) — no config, no DB, no channel tokens.
  */
 
-import { commandViolation, isProtectedFile } from "../enforce";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { commandViolation } from "../enforce";
 
 const env = process.env;
 const PORT = env.CLAUDEBUN_PORT;
-const SECRET = env.CLAUDEBUN_INTERNAL_SECRET ?? "";
 const CHAT_KEY = env.CLAUDEBUN_CHAT_KEY ?? "";
 const BASE = `http://127.0.0.1:${PORT}/internal/confirm`;
 const TIMEOUT_MS = Math.min(300_000, parseInt(env.CONFIRM_TIMEOUT_MS ?? "240000", 10) || 240_000);
@@ -63,6 +62,15 @@ function out(decision: unknown): never {
 
 const GATED_TOOLS = new Set(["Bash", "Edit", "Write", "NotebookEdit"]);
 
+function hookSecret(): string {
+  try {
+    const root = env.CLAUDE_PROJECT_DIR ?? process.cwd();
+    return readFileSync(join(root, "data", "internal-secret"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 async function readStdin(): Promise<string> {
   return new Response(Bun.stdin.stream()).text();
 }
@@ -79,9 +87,11 @@ async function main() {
   } catch {
     out(deny("malformed hook input"));
   }
-  if (!GATED_TOOLS.has(input?.tool_name)) process.exit(0); // only gated tools
+  const toolName = String(input?.tool_name ?? "");
+  const gated = GATED_TOOLS.has(toolName) || toolName.startsWith("mcp__github-pat__");
+  if (!gated) process.exit(0);
 
-  if (input?.tool_name === "Bash") {
+  if (toolName === "Bash") {
     const violation = commandViolation(String(input?.tool_input?.command ?? ""));
     if (violation) out(deny(violation.reason));
   }
@@ -90,17 +100,19 @@ async function main() {
 
   let command: string;
   let description: string | undefined;
-  if (input?.tool_name === "Bash") {
+  if (toolName === "Bash") {
     command = String(input?.tool_input?.command ?? "").slice(0, 500);
     if (typeof input?.tool_input?.description === "string") {
       description = input.tool_input.description.slice(0, 200);
     }
+  } else if (toolName.startsWith("mcp__")) {
+    command = `${toolName} ${JSON.stringify(input?.tool_input ?? {})}`.slice(0, 500);
+    description = "GitHub MCP tool call";
   } else {
     const filePath = String(input?.tool_input?.file_path ?? "");
-    if (!isProtectedFile(filePath)) process.exit(0); // normal edit — no opinion
-    command = `${input.tool_name} ${filePath}`.slice(0, 500);
+    command = `${toolName} ${filePath}`.slice(0, 500);
     const change = String(input?.tool_input?.content ?? input?.tool_input?.new_string ?? "");
-    description = `protected file${change ? `: ${change.slice(0, 120)}` : ""}`;
+    description = `file change${change ? `: ${change.slice(0, 120)}` : ""}`;
   }
   // No chat to confirm through (e.g. a spawn without chatKey) → fail closed
   // with a reason the model can act on, instead of a confusing 400.
@@ -113,7 +125,7 @@ async function main() {
   try {
     const res = await fetch(BASE, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-internal-secret": SECRET },
+      headers: { "content-type": "application/json", "x-internal-secret": hookSecret() },
       body: JSON.stringify({ chatKey: CHAT_KEY, command, description }),
       signal: AbortSignal.timeout(10_000),
     });
@@ -131,7 +143,7 @@ async function main() {
     await Bun.sleep(POLL_MS);
     try {
       const res = await fetch(`${BASE}?id=${encodeURIComponent(id!)}`, {
-        headers: { "x-internal-secret": SECRET },
+        headers: { "x-internal-secret": hookSecret() },
         signal: AbortSignal.timeout(5000),
       });
       if (res.ok) {

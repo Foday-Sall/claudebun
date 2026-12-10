@@ -27,6 +27,8 @@ import {
 import { extractSchedules } from "./scheduler";
 import { redactSecrets } from "./guard";
 import { telegramTyping } from "./channels/telegram";
+import { reactTelegram } from "./channels/telegram";
+import { extractReactionDirective } from "./telegram/sender";
 import { waTypingLoop } from "./channels/whatsapp";
 
 export interface Deps {
@@ -81,6 +83,9 @@ export interface Inbound {
   quote?: string;
   noReply?: boolean;
   scheduledPrompt?: string;
+  messageId?: number;
+  threadId?: number;
+  callbackQueryId?: string;
 }
 
 const NOREPLY = "NOREPLY";
@@ -141,7 +146,7 @@ export function createPipeline(d: Deps): Pipeline {
       // commands can embed tokens (git push https://x-access-token:…) — redact before the phone
       redactSecrets(p.command).slice(0, 400),
       "",
-      "Reply: yes to approve · no to deny · yes all to approve everything for 10 min",
+      "Reply: yes to approve · no to deny · yes all to approve this safe command family for 3 min",
     ].join("\n");
   }
 
@@ -167,7 +172,7 @@ export function createPipeline(d: Deps): Pipeline {
             reply = "🚫 Denied — Claude will skip that command and find another way.";
           } else {
             const n = approveAll(chatKey);
-            reply = `✅ Approved ${n} pending command(s) — Bash runs without asking for the next 10 minutes in this chat.`;
+            reply = `✅ Approved ${n} safe pending command(s) — the same command family runs without asking for 3 minutes. Sensitive commands still require individual approval.`;
           }
           track((async () => {
             await send(inb, reply);
@@ -404,6 +409,10 @@ export function createPipeline(d: Deps): Pipeline {
       if (!suppressed) {
         text = redactSecrets(text);
         await send(inb, text);
+        if (inb.channel === "telegram" && inb.messageId) {
+          const reaction = extractReactionDirective(text).emoji;
+          if (reaction) void reactTelegram(inb.chatId, inb.messageId, reaction);
+        }
         logMessage(inb.channel, inb.chatId, "agent", inb.role, "out", text);
       } else {
         logMessage(inb.channel, inb.chatId, "agent", inb.role, "out", `(${NOREPLY})`);
