@@ -128,10 +128,15 @@ export async function startTelegramPolling(
       }) ?? [];
       conflictLogged = false;
       for (const u of updates) {
-        try {
-          await onUpdate(u);
-        } catch (err) {
-          console.error(`[telegram polling] update ${u.update_id} failed, skipping:`, String(err).slice(0, 200));
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await onUpdate(u);
+            break;
+          } catch (err) {
+            console.error(`[telegram polling] update ${u.update_id} failed (try ${attempt}/3):`, String(err).slice(0, 200));
+            if (attempt >= 3) break;
+            await new Promise((r) => setTimeout(r, 1000 * attempt));
+          }
         }
         setOffset(u.update_id + 1);
       }

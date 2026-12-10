@@ -84,6 +84,7 @@ export function db(): Database {
       payload TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(channel, chat_id, id);
+    CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(status, run_at);
   `);
   migrate(handle);
   return handle;
@@ -351,6 +352,16 @@ export function dueTasks(now: number, chatKey?: string): TaskRow[] {
   return db().query(sql + " ORDER BY run_at LIMIT 50").all(...args) as TaskRow[];
 }
 
+/** Claim a due task so the next tick cannot fire it again while it runs. */
+export function claimTask(id: number): boolean {
+  return db().query("UPDATE tasks SET status = 'running' WHERE id = ? AND status = 'pending'").run(id).changes === 1;
+}
+
+/** After a crash, tasks stuck in 'running' go back to pending. */
+export function recoverRunningTasks(): void {
+  db().query("UPDATE tasks SET status = 'pending' WHERE status = 'running'").run();
+}
+
 export function pendingTasks(chatKey?: string): TaskRow[] {
   let sql = "SELECT * FROM tasks WHERE status = 'pending'";
   const args: any[] = [];
@@ -369,7 +380,7 @@ export function countPendingTasks(chatKey: string): number {
 export function finishTask(id: number, status: "done" | "failed", result: string, repeatMs: number | null): void {
   if (repeatMs) {
     // recurring: roll forward instead of closing
-    db().query("UPDATE tasks SET run_at = run_at + ?, last_result = ? WHERE id = ?")
+    db().query("UPDATE tasks SET status = 'pending', run_at = run_at + ?, last_result = ? WHERE id = ?")
       .run(repeatMs, result.slice(0, 500), id);
   } else {
     db().query("UPDATE tasks SET status = ?, last_result = ? WHERE id = ?")
