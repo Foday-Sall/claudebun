@@ -1,0 +1,20 @@
+# Secrets — never commit
+.env
+
+# Private brain state (repo ships *.example.* templates instead)
+brain/ACCESS.json
+brain/USER.md
+brain/MEMORY.md
+brain/HEARTBEAT.md
+brain/STYLE.md
+brain/contacts/*
+!brain/contacts/example.md
+
+# Runtime state
+data/
+uploads/
+*.log
+
+# Local dev artifacts (never pushed)
+.claude-config/
+.claude/settings.local.json

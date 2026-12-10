@@ -1,0 +1,21 @@
+# GOWA — WhatsApp Web multi-device REST bridge.
+# Webhook is passed as a CLI flag (GOWA has no env var for it). The agent's
+# Bun server listens on the host at PORT (default 4000); host.docker.internal
+# reaches the host from inside the container.
+services:
+  gowa:
+    image: aldinokemal2104/go-whatsapp-web-multidevice:latest
+    container_name: claude-whatsapp-gowa
+    restart: unless-stopped
+    command: >-
+      rest
+      --webhook=http://host.docker.internal:${PORT:-4000}/webhook/whatsapp?token=${WEBHOOK_TOKEN}
+      --webhook-events=message,message.reaction,message.edited
+      --basic-auth=${GOWA_BASIC_AUTH_USER}:${GOWA_BASIC_AUTH_PASSWORD}
+    ports:
+      - "127.0.0.1:${GOWA_PORT:-3011}:3000"
+    volumes:
+      # WhatsApp session storage — deleting this un-pairs the device.
+      - ./data/whatsapp:/app/storages
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
