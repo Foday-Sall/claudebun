@@ -11,8 +11,37 @@ import { startHttp } from "./http";
 import { sessions, sessionRun } from "./session";
 import { sendTelegram } from "./channels/telegram";
 import { sendWhatsApp } from "./channels/whatsapp";
+import { gowaConnected } from "./channels/whatsapp";
+import { telegramMe } from "./channels/telegram";
+import { cfg } from "./config";
 
 export type { Deps, Inbound } from "./pipeline";
+
+async function healthCheck() {
+  const c = cfg();
+  const checks = [];
+
+  if (c.telegramToken) {
+    try {
+      const name = await telegramMe();
+      checks.push(`✓ Telegram: ${name}`);
+    } catch (e) {
+      checks.push(`✗ Telegram: ${String(e).slice(0, 60)}`);
+    }
+  }
+
+  if (c.gowaUser && c.gowaPass) {
+    try {
+      const ok = await gowaConnected();
+      if (ok) checks.push("✓ WhatsApp: GOWA connected");
+      else checks.push("⚠ WhatsApp: GOWA unreachable (check docker, credentials)");
+    } catch (e) {
+      checks.push(`✗ WhatsApp: ${String(e).slice(0, 60)}`);
+    }
+  }
+
+  if (checks.length) console.log("[startup]", checks.join(" | "));
+}
 
 export function startServer(deps: Partial<Deps> = {}) {
   const d: Deps = {
@@ -39,6 +68,8 @@ export function startServer(deps: Partial<Deps> = {}) {
 
   startSchedulerLoop(pipeline.enqueue, pipeline.deliver);
   const server = startHttp({ pipeline, onWhatsAppEvent, onTelegramUpdate });
+
+  healthCheck().catch(() => {});
 
   process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
 
