@@ -33,7 +33,6 @@ export async function gowa(path: string, body?: unknown, timeoutMs = 15000): Pro
   }
 }
 
-/** Send markdown text to a WhatsApp chat (JID), chunked to phone limits. */
 export async function sendWhatsApp(phone: string, text: string, replyTo?: string): Promise<void> {
   for (const chunk of chunkText(mdToWhatsApp(text))) {
     const r = await gowa("/send/message", {
@@ -45,28 +44,20 @@ export async function sendWhatsApp(phone: string, text: string, replyTo?: string
   }
 }
 
-/** Blue ticks: mark an inbound message as read. */
 export async function markWhatsAppRead(messageId: string, phone: string): Promise<void> {
   const r = await gowa(`/message/${encodeURIComponent(messageId)}/read`, { phone });
   if (!r.ok) throw new Error(`gowa read ${r.status}`);
 }
 
-/** Show/hide the "typing…" presence once (fire-and-forget, short timeout). */
 export async function waTyping(phone: string, on: boolean): Promise<void> {
   await gowa("/send/chat-presence", { phone, action: on ? "start" : "stop" }, 4000).catch(() => {});
 }
 
-/**
- * Typing presence loop, mirroring telegramTyping: WhatsApp's indicator fades
- * after ~10s, so keep re-arming it while Claude works. Never awaited by the
- * pipeline and every call swallows its own errors — a stalled GOWA must not
- * delay a single message.
- */
 export function waTypingLoop(phone: string): { stop: () => void } {
   let stopped = false;
   const ping = () => gowa("/send/chat-presence", { phone, action: "start" }, 4000).catch(() => {});
   void ping();
-  const iv = setInterval(ping, 8000);
+  const iv = setInterval(ping, 9000);
   const kill = setTimeout(() => stop(), 25 * 60000);
   function stop() {
     if (stopped) return;
@@ -90,20 +81,12 @@ export async function gowaConnected(): Promise<boolean> {
   }
 }
 
-/** Never download more than this from the GOWA bridge. */
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 
 function safeName(s: string | undefined): string {
   return (s ?? "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "file";
 }
 
-/**
- * Download inbound media into uploads/YYYY-MM-DD/. GOWA cleans files after
- * serving, so always trigger a fresh download via /message/:id/download
- * rather than trusting the payload's stale path. Only ever fetch from GOWA
- * itself: the path is rebuilt on our gowaUrl so the basic-auth header can
- * never leak to a host taken from a webhook payload.
- */
 export async function saveWhatsAppMedia(
   messageId: string,
   phone: string,
@@ -124,8 +107,6 @@ export async function saveWhatsAppMedia(
             : undefined);
       }
     }
-    // Only ever fetch from GOWA itself: keep the path and rebuild the URL on
-    // our gowaUrl, so the basic-auth header never goes to a host from a payload.
     const pick = url ?? pathOrUrl;
     if (!pick) return undefined;
     const u = new URL(pick, cfg().gowaUrl);
@@ -139,8 +120,6 @@ export async function saveWhatsAppMedia(
     const base = safeName(decodeURIComponent(pick.split("?")[0]!.split("/").pop() ?? ""));
     const ext = kind === "document" || base.includes(".") ? "" : `.${kind === "image" ? "jpg" : kind}`;
     const day = new Date().toISOString().slice(0, 10);
-    // Symlink-safe: resolve the real path and verify it stays inside the
-    // uploads dir BEFORE writing through it (containedDir throws otherwise).
     const dir = containedDir(cfg().uploadsDir, `${cfg().uploadsDir}/${day}`);
     const local = `${dir}/${Date.now()}-${base}${ext}`;
     writeFileSync(local, buf);
