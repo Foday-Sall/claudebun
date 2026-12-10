@@ -1,0 +1,56 @@
+# Docker Sandboxes security policy for claudebun
+# Hardware-level isolation: each agent runs in its own microVM with separate kernel
+# Zero-leak credentials: API keys stay on host, only placeholders visible to agent
+# Strict boundaries: agent can only access approved domains and project folder
+
+version: "1.0"
+
+# Network rules: what domains this agent can reach
+# Default: DENY ALL (fail-closed for security)
+network:
+  # Telegram Bot API
+  - domain: "api.telegram.org"
+    allow: true
+
+  # Package registries (if agent installs skills from npm)
+  - domain: "registry.npmjs.org"
+    allow: true
+  - domain: "registry.yarnpkg.com"
+    allow: true
+
+  # GitHub (for skill installation, MCP servers)
+  - domain: "api.github.com"
+    allow: true
+  - domain: "github.com"
+    allow: true
+  - domain: "raw.githubusercontent.com"
+    allow: true
+
+  # Claude API (for model calls)
+  - domain: "api.anthropic.com"
+    allow: true
+
+# File access: what paths the agent can read/write
+# Default: project folder only (readonly from outside, readwrite inside /app)
+files:
+  # Project directory (auto-mounted, agent sees as /app)
+  - path: "/app"
+    access: "readwrite"
+
+  # Deny access to sensitive host files (defense in depth)
+  - path: "/etc/shadow"
+    access: "deny"
+  - path: "/root"
+    access: "deny"
+  - path: "/home"
+    access: "deny"
+  - path: "/proc"
+    access: "deny"
+  - path: "/sys"
+    access: "deny"
+
+# Optional: cap the sandbox's resources
+resources:
+  cpu_percent: 80
+  memory_mb: 2048
+  timeout_seconds: 3600  # 1 hour max per execution
