@@ -82,7 +82,7 @@ export function telegramTyping(chatId: string | number): { stop: () => void } {
   let stopped = false;
   const ping = () => tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
   void ping();
-  const iv = setInterval(ping, 5000);
+  const iv = setInterval(ping, 3500);
   const kill = setTimeout(() => stop(), 25 * 60000);
   function stop() {
     if (stopped) return;
