@@ -85,6 +85,16 @@ export function db(): Database {
     );
     CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(channel, chat_id, id);
     CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(ts);
+    CREATE TABLE IF NOT EXISTS digests (
+      chat_key TEXT NOT NULL,
+      period TEXT NOT NULL,
+      n INTEGER NOT NULL,
+      summary TEXT NOT NULL,
+      PRIMARY KEY (chat_key, period)
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS digests_fts USING fts5(
+      chat_key, period, summary, tokenize = 'unicode61'
+    );
     CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(status, run_at);
   `);
   migrate(handle);
@@ -469,20 +479,87 @@ export function pruneQueue(): void {
   } catch { /* prune is best-effort */ }
 }
 
-/** Keep chat history and upload metadata bounded in all-mode deployments. */
+export interface DigestHit { period: string; summary: string }
+
+function nextMonth(period: string): string {
+  const [y, m] = period.split("-").map(Number) as [number, number];
+  return m === 12 ? `${y + 1}-01-01 00:00:00` : `${y}-${String(m + 1).padStart(2, "0")}-01 00:00:00`;
+}
+
+/**
+ * Roll every complete month before `cutoff` into one compact row per chat,
+ * then the raw messages can be pruned while months and years stay searchable.
+ * Extractive (no model call, zero cost): the longest distinct lines, in order.
+ */
+export function rollupDigests(cutoff: string): number {
+  const d = db();
+  const groups = d.query(`
+    SELECT channel, chat_id, substr(ts, 1, 7) AS period FROM messages
+    WHERE ts < ? AND channel != 'system' GROUP BY channel, chat_id, period
+  `).all(cutoff) as { channel: string; chat_id: string; period: string }[];
+  let made = 0;
+  for (const g of groups) {
+    const key = `${g.channel}:${g.chat_id}`;
+    if (d.query("SELECT 1 FROM digests WHERE chat_key = ? AND period = ?").get(key, g.period)) continue;
+    const rows = d.query(`
+      SELECT text, direction FROM messages
+      WHERE channel = ? AND chat_id = ? AND ts >= ? AND ts < ? ORDER BY id
+    `).all(g.channel, g.chat_id, `${g.period}-01 00:00:00`, nextMonth(g.period)) as { text: string; direction: string }[];
+    const seen = new Set<string>();
+    const picked = rows
+      .map((r, i) => ({ i, t: r.text.replace(/\s+/g, " ").trim(), w: r.direction === "in" ? 1 : 0.6 }))
+      .filter((r) => r.t.length >= 25)
+      .sort((a, b) => b.t.length * b.w - a.t.length * a.w)
+      .filter((r) => {
+        const k = r.t.slice(0, 50).toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, 12)
+      .sort((a, b) => a.i - b.i)
+      .map((r) => (r.t.length > 180 ? r.t.slice(0, 177) + "…" : r.t));
+    if (!picked.length) continue;
+    const summary = picked.join(" | ");
+    const ins = d.query("INSERT OR IGNORE INTO digests (chat_key, period, n, summary) VALUES (?,?,?,?)")
+      .run(key, g.period, rows.length, summary);
+    if (ins.changes) {
+      d.query("INSERT INTO digests_fts (rowid, chat_key, period, summary) VALUES (?,?,?,?)")
+        .run(ins.lastInsertRowid, key, g.period, summary);
+      made++;
+    }
+  }
+  return made;
+}
+
+/** Month summaries for one chat that match an FTS5 query (already valid FTS5 syntax). */
+export function searchDigests(chatKey: string, query: string, limit = 2): DigestHit[] {
+  try {
+    return db().query(`
+      SELECT period, summary FROM digests_fts
+      WHERE digests_fts MATCH ? AND chat_key = ? ORDER BY rank LIMIT ?
+    `).all(`chat_key:"${chatKey.replace(/"/g, '""')}" AND (${query})`, chatKey, limit) as DigestHit[];
+  } catch { return []; }
+}
+
+/**
+ * Keep raw chat history bounded. Whole months are digested first, then pruned
+ * on the month boundary, so nothing is deleted before it has a summary.
+ * Digests are never deleted: the agent remembers months and years back.
+ */
 export function pruneRetention(): void {
   try {
-    const days = Math.max(1, parseInt(process.env.MESSAGE_RETENTION_DAYS ?? "90", 10) || 90);
+    const days = Math.max(1, parseInt(process.env.MESSAGE_RETENTION_DAYS ?? "365", 10) || 365);
     const uploadDays = Math.max(1, parseInt(process.env.UPLOAD_RETENTION_DAYS ?? "30", 10) || 30);
     const d = db();
-    const cut = `-${days} days`;
-    // Delete index rows by id first: the old NOT IN scan touched every row on every run.
-    d.query("DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE ts < datetime('now', ?))").run(cut);
-    d.query("DELETE FROM messages WHERE ts < datetime('now', ?)").run(cut);
+    const edge = (d.query("SELECT datetime('now', ?) AS t").get(`-${days} days`) as { t: string }).t;
+    const cutoff = `${edge.slice(0, 7)}-01 00:00:00`;
+    rollupDigests(cutoff);
+    d.query("DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE ts < ?)").run(cutoff);
+    d.query("DELETE FROM messages WHERE ts < ?").run(cutoff);
     d.query("DELETE FROM uploads WHERE ts < datetime('now', ?)").run(`-${uploadDays} days`);
   } catch { /* retention is best-effort; heartbeat remains available */ }
 }
-
 
 export function getMeta(key: string): string | null {
   const row = db().query("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | null;

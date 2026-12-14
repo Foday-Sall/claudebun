@@ -9,7 +9,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cfg } from "./config";
-import { factsSnapshot, searchMessages } from "./db";
+import { factsSnapshot, searchDigests, searchMessages } from "./db";
 import { UNTRUSTED_NOTE } from "./prompt-safety";
 import { dirScopePrompt, dirScoped } from "./security";
 
@@ -244,7 +244,7 @@ export function recallKeywords(text: string, max = 8): string[] {
   return [...new Set(words)].slice(0, max);
 }
 
-export interface RecallLine { ts: string; sender: string; text: string }
+export interface RecallLine { ts: string; sender: string; text: string; kind?: "digest" }
 
 /**
  * Flashback: FTS5 search of the chat's own older history for messages related
@@ -263,22 +263,35 @@ export function recallFor(
   const cutoff = Date.now() - 30 * 60_000;
   const hits = searchMessages(query, { channel, chatId, limit: 60, raw: true, before: cutoff })
     .filter((h) => h.channel !== "system");
+  // BM25 order nudged by recency (half-life ~6 months, floor 0.5): a fresh
+  // near-match beats a stale one, a strong old match still surfaces.
+  const now = Date.now();
+  const ranked = hits.map((h, i) => {
+    const t = Date.parse(h.ts.replace(" ", "T") + "Z");
+    const age = Number.isFinite(t) ? Math.max(0, now - t) / 86_400_000 : 0;
+    return { h, score: (1 / (1 + i)) * (0.5 + 0.5 * 0.5 ** (age / 180)) };
+  }).sort((a, b) => b.score - a.score);
   // Drop the just-logged copy of the incoming message itself.
   const incomingTail = incoming.trim().slice(-40);
   const seen = new Set<string>();
   const out: RecallLine[] = [];
-  for (const h of hits) {
+  for (const { h } of ranked) {
     const key = h.text.slice(0, 60);
     if (seen.has(key) || h.text.includes(incomingTail)) continue;
     seen.add(key);
     out.push({ ts: h.ts, sender: h.sender_id, text: h.text });
     if (out.length >= limit) break;
   }
+  // Months that were pruned live on as digests.
+  for (const dg of searchDigests(`${channel}:${chatId}`, query, 2)) {
+    out.push({ ts: dg.period, sender: "memory", text: dg.summary.slice(0, 400), kind: "digest" });
+  }
   return out;
 }
 
 export function formatRecall(lines: RecallLine[]): string {
   return lines.map((l) => {
+    if (l.kind === "digest") return `- [${l.ts} summary] ${l.text}`;
     const day = l.ts.slice(5, 16);
     const who = l.sender === "agent" ? "you" : l.sender;
     return `- [${day}] ${who}: ${l.text}`;

@@ -3,7 +3,8 @@
  * Anything not handled here falls through to the model (handled: false),
  * so unknown /commands still get a smart answer.
  */
-import { writeFileSync, existsSync, rmSync, cpSync, mkdirSync, readFileSync } from "node:fs";
+import { writeFileSync, existsSync, rmSync, cpSync, mkdirSync, readFileSync, statfsSync } from "node:fs";
+import { cpus, freemem, loadavg, totalmem, uptime } from "node:os";
 import { join } from "node:path";
 import { ROOT, VERSION, cfg } from "./config";
 import {
@@ -55,6 +56,67 @@ export function normalizeModel(arg: string): string | null {
   return null; // unknown words must not become a model id that breaks the chat
 }
 
+/**
+ * "change model to opus", "use haiku", "switch to sonnet" → the model word.
+ * "" means the owner asked to change it without naming one (show the menu).
+ * Only short, anchored phrases count, so normal sentences never flip the model.
+ */
+const MODEL_INTENT = new RegExp(
+  "^(?:please\\s+|pls\\s+)?(?:" +
+  "(?:change|switch|set)\\s+(?:the\\s+)?(?:model|brain)(?:\\s+(?:to|=))?\\s*(.*?)" +
+  "|(?:use|switch\\s+to|change\\s+to|go\\s+to)\\s+(?:the\\s+)?(.+?)" +
+  ")(?:\\s+(?:model|please|pls))?[.!]*$", "i",
+);
+
+export function modelIntent(text: string): string | null {
+  const t = text.trim();
+  if (!t || t.length > 60 || t.startsWith("/")) return null;
+  const m = t.match(MODEL_INTENT);
+  if (!m) return null;
+  const word = (m[1] ?? m[2] ?? "").trim();
+  if (!word) return m[1] !== undefined ? "" : null;
+  return normalizeModel(word) ? word : null;
+}
+
+/** Server health from the OS itself: no shell, no model call, no cost. */
+export function vpsStatus(): string {
+  const gb = (n: number) => (n / 1073741824).toFixed(1);
+  const [l1, l5, l15] = loadavg() as [number, number, number];
+  let disk = "n/a";
+  try {
+    const s = statfsSync("/");
+    const total = s.blocks * s.bsize;
+    disk = `${gb(total - s.bavail * s.bsize)}/${gb(total)} GB used`;
+  } catch { /* statfs unsupported: leave n/a */ }
+  return [
+    `up ${fmtUptime(uptime() * 1000)}`,
+    `load ${l1.toFixed(2)} ${l5.toFixed(2)} ${l15.toFixed(2)} (${cpus().length} cpu)`,
+    `ram ${gb(totalmem() - freemem())}/${gb(totalmem())} GB`,
+    `disk ${disk}`,
+  ].join("\n");
+}
+
+/** WhatsApp pairing CODE (no QR): the owner types it into Linked Devices. */
+async function pairWhatsApp(phone: string): Promise<string> {
+  try {
+    const { gowa } = await import("./channels/whatsapp");
+    const dev = encodeURIComponent(cfg().gowaDevice);
+    const grab = async (path: string, post: boolean) =>
+      ((await (await gowa(path, post ? {} : undefined)).text())
+        .match(/"pair_code"\s*:\s*"([A-Z0-9-]{8,12})"/) ?? [])[1];
+    const code = (await grab(`/devices/${dev}/login/code?phone=${phone}`, true))
+      ?? (await grab(`/app/login-with-code?phone=${phone}`, false));
+    if (!code) return "GOWA gave no code — check it is running and this device is not already linked.";
+    return [
+      `Pairing code: ${code}`,
+      "On that phone: WhatsApp → Settings → Linked Devices → Link a Device → Link with phone number → enter the code.",
+      "It expires in about 2 minutes.",
+    ].join("\n");
+  } catch (e) {
+    return `Could not reach GOWA: ${(e as Error).message}`;
+  }
+}
+
 function fmtUptime(ms: number): string {
   const m = Math.floor(ms / 60000);
   const h = Math.floor(m / 60);
@@ -73,7 +135,9 @@ export function helpMenu(ctx: CmdCtx): string {
     "",
     "Commands",
     "/help — this menu",
-    `/model [name] — show or switch model (sonnet | opus | haiku | full id)`,
+    `/model [name] — show or switch model (sonnet | opus | haiku | full id) — or just say "use opus"`,
+    "/vps — server load, memory, disk",
+    "/pair <number> — WhatsApp pairing code, no QR",
     "/new — fresh conversation (clears history, keeps long-term memory)",
     "/status — uptime, model, session, message counts",
     "/search <words> — search everything we ever said (chats + facts)",
@@ -306,7 +370,9 @@ function factsReply(arg: string): string {
 }
 
 export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResult> {
-  const trimmed = line.trim();
+  let trimmed = line.trim();
+  const intent = ctx.role === "admin" ? modelIntent(trimmed) : null;
+  if (intent !== null) trimmed = `/model ${intent}`.trim();
   const m = trimmed.match(/^(\/[a-zA-Z0-9_]+)(?:\s+([\s\S]+))?$/);
   if (!m) return { handled: false };
   const cmd = m[1].toLowerCase();
@@ -340,6 +406,18 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
       // The running session keeps its model; the server kills it so the next
       // message respawns (resumed) on the new one.
       return { handled: true, reply: `Model set to ${model} for this chat — applies from your next message.`, action: "resetSession" };
+    }
+
+    case "/vps":
+      return { handled: true, reply: admin ? vpsStatus() : ADMIN_ONLY };
+
+    case "/pair": {
+      if (!admin) return { handled: true, reply: ADMIN_ONLY };
+      const phone = arg.replace(/[\s+()-]/g, "");
+      if (!/^\d{8,15}$/.test(phone)) {
+        return { handled: true, reply: "Usage: /pair <whatsapp number with country code>, e.g. /pair 2207123456" };
+      }
+      return { handled: true, reply: await pairWhatsApp(phone) };
     }
 
     case "/new": case "/clear": {
