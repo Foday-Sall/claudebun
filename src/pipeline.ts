@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { cfg, ROOT } from "./config";
 import { pickModel, type ClaudeTurn, type ClaudeResult } from "./claude";
 import { sessions } from "./session";
-import { handleCommand, sh, type CmdCtx } from "./commands";
+import { handleCommand, modelIntent, sh, type CmdCtx } from "./commands";
 import { wrapUntrusted } from "./prompt-safety";
 import { isTimeoutError, recordTurn, watchdogBlocked, watchdogReset } from "./watchdog";
 import {
@@ -233,7 +233,8 @@ export function createPipeline(d: Deps): Pipeline {
       role: inb.role, startedAt: d.startedAt,
     };
 
-    if (!inb.noReply && !inb.scheduledPrompt && inb.text.startsWith("/")) {
+    const isCommand = inb.text.startsWith("/") || (inb.role === "admin" && modelIntent(inb.text) !== null);
+    if (!inb.noReply && !inb.scheduledPrompt && isCommand) {
       const cmd = await handleCommand(inb.text, ctx);
       if (cmd.handled) {
         logMessage(inb.channel, inb.chatId, inb.senderName, inb.role, "in", inb.text);
