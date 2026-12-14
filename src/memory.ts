@@ -261,12 +261,8 @@ export function recallFor(
   if (!kws.length) return [];
   const query = kws.map((k) => `"${k}"`).join(" OR ");
   const cutoff = Date.now() - 30 * 60_000;
-  const hits = searchMessages(query, { channel, chatId, limit: 60, raw: true })
-    .filter((h) => h.channel !== "system")
-    .filter((h) => {
-      const t = Date.parse(h.ts.replace(" ", "T") + "Z");
-      return Number.isFinite(t) ? t < cutoff : true;
-    });
+  const hits = searchMessages(query, { channel, chatId, limit: 60, raw: true, before: cutoff })
+    .filter((h) => h.channel !== "system");
   // Drop the just-logged copy of the incoming message itself.
   const incomingTail = incoming.trim().slice(-40);
   const seen = new Set<string>();

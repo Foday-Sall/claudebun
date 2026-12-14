@@ -52,8 +52,7 @@ export function normalizeModel(arg: string): string | null {
   if (/^claude-[a-z0-9][a-z0-9.\[\]-]{6,60}$/.test(s)) return s;
   const fam = bare.match(/^(sonnet|opus|haiku)[-\d.\[\]]*$/);
   if (fam) return fam[1]!;
-  if (/^[a-z0-9][a-z0-9.\[\]-]{2,60}$/.test(s)) return s;
-  return null;
+  return null; // unknown words must not become a model id that breaks the chat
 }
 
 function fmtUptime(ms: number): string {

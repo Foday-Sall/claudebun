@@ -84,6 +84,7 @@ export function db(): Database {
       payload TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(channel, chat_id, id);
+    CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(ts);
     CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(status, run_at);
   `);
   migrate(handle);
@@ -173,6 +174,11 @@ function nowTs(): string {
   return new Date().toISOString().slice(0, 19).replace("T", " ");
 }
 
+/** Epoch ms → the same "YYYY-MM-DD HH:MM:SS" UTC format the tables store. */
+export function tsFromMs(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+}
+
 /** Store one message row + its FTS index entry. */
 export function logMessage(
   channel: string, chatId: string, sender: string,
@@ -229,15 +235,15 @@ export function searchMessages(query: string, opts: SearchOptions = {}): SearchH
     sql += ` AND chat_key LIKE ?`;
     params.push(`%${opts.chatId}%`);
   }
-  sql += ` ORDER BY rank LIMIT 200`;
-  let out = db().query(sql).all(...params) as SearchHit[];
+  // Time filter lives in SQL: filtering after the LIMIT silently dropped older
+  // matches whenever 200+ newer rows outranked them.
   if (opts.before) {
-    out = out.filter((r) => {
-      const t = Date.parse(r.ts.replace(" ", "T") + "Z");
-      return Number.isFinite(t) ? t < opts.before! : true;
-    });
+    sql += ` AND ts < ?`;
+    params.push(tsFromMs(opts.before));
   }
-  return out.slice(0, opts.limit ?? 20);
+  sql += ` ORDER BY rank LIMIT ?`;
+  params.push(Math.min(opts.limit ?? 20, 200));
+  return db().query(sql).all(...params) as SearchHit[];
 }
 
 export function messageStats(): { total: number; today: number } {
@@ -469,8 +475,10 @@ export function pruneRetention(): void {
     const days = Math.max(1, parseInt(process.env.MESSAGE_RETENTION_DAYS ?? "90", 10) || 90);
     const uploadDays = Math.max(1, parseInt(process.env.UPLOAD_RETENTION_DAYS ?? "30", 10) || 30);
     const d = db();
-    d.query("DELETE FROM messages WHERE ts < datetime('now', ?)").run(`-${days} days`);
-    d.query("DELETE FROM messages_fts WHERE rowid NOT IN (SELECT id FROM messages)").run();
+    const cut = `-${days} days`;
+    // Delete index rows by id first: the old NOT IN scan touched every row on every run.
+    d.query("DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE ts < datetime('now', ?))").run(cut);
+    d.query("DELETE FROM messages WHERE ts < datetime('now', ?)").run(cut);
     d.query("DELETE FROM uploads WHERE ts < datetime('now', ?)").run(`-${uploadDays} days`);
   } catch { /* retention is best-effort; heartbeat remains available */ }
 }
