@@ -83,7 +83,7 @@ export function cfg(): Config {
     telegramPublicUrl: (env.TELEGRAM_PUBLIC_URL ?? "").replace(/\/+$/, ""),
     telegramSecret: env.TELEGRAM_WEBHOOK_SECRET ?? "",
     telegramAck: env.TELEGRAM_ACK_REACTION ?? "",
-    telegramApi: "https://api.telegram.org",
+    telegramApi: (env.TELEGRAM_API_URL ?? "https://api.telegram.org").replace(/\/+$/, ""),
     gowaUrl: env.GOWA_URL ?? "http://127.0.0.1:3011",
     gowaUser: env.GOWA_BASIC_AUTH_USER ?? "",
     gowaPass: env.GOWA_BASIC_AUTH_PASSWORD ?? "",

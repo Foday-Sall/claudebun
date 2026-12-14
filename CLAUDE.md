@@ -65,7 +65,7 @@ current request).
 When the user references the past or cross-session context may exist, search
 FIRST, then answer:
 `bun scripts/search.ts "<keywords>" --limit 10` · `bun scripts/facts.ts search <term>`
-Month summaries show as "[YYYY-MM summary]" lines: older chats are compressed, not lost. Never ask the user to repeat what's in your history; "Memory flash" lines in
+"[YYYY-MM summary]" lines appear only if raw history was pruned; then use /search for exact wording. Never ask the user to repeat what's in your history; "Memory flash" lines in
 your prompt are older retrieved messages — use them the same way.
 
 ## Channel etiquette

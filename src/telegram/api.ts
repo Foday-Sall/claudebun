@@ -1,7 +1,7 @@
 // Telegram Bot API wrapper (raw fetch, error-safe, zero deps)
 
-const API_BASE = "https://api.telegram.org/bot";
-const FILE_API_BASE = "https://api.telegram.org/file/bot";
+// Overridable for a self-hosted Bot API server, or a fake one in tests.
+const apiRoot = () => (process.env.TELEGRAM_API_URL ?? "https://api.telegram.org").replace(/\/+$/, "");
 
 export async function callTelegramApi<T>(
   token: string,
@@ -11,7 +11,7 @@ export async function callTelegramApi<T>(
   const telegramTimeout = (body?.timeout as number | undefined) ?? 0;
   const httpTimeout = Math.max(30_000, (telegramTimeout + 15) * 1000);
 
-  const res = await fetch(`${API_BASE}${token}/${method}`, {
+  const res = await fetch(`${apiRoot()}/bot${token}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
@@ -38,7 +38,7 @@ export async function getFile(
 }
 
 export function getFileUrl(token: string, filePath: string): string {
-  return `${FILE_API_BASE}${token}/${filePath}`;
+  return `${apiRoot()}/file/bot${token}/${filePath}`;
 }
 
 export async function downloadFile(token: string, fileId: string): Promise<Buffer> {

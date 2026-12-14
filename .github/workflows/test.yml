@@ -16,3 +16,6 @@ jobs:
         run: bun scripts/secret-scan.ts --all
       - name: Unit tests
         run: bun test
+      - name: End-to-end (real daemon, fake Claude CLI, fake Telegram and WhatsApp)
+        timeout-minutes: 3
+        run: bun tests/e2e/run.ts

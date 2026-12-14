@@ -242,8 +242,9 @@ export function searchMessages(query: string, opts: SearchOptions = {}): SearchH
     sql += ` AND chat_key = ?`;
     params.push(`${opts.channel}:${opts.chatId}`);
   } else if (opts.chatId) {
-    sql += ` AND chat_key LIKE ?`;
-    params.push(`%${opts.chatId}%`);
+    // Exact id after "channel:": the old LIKE %id% let chat 11 read chat 111.
+    sql += ` AND substr(chat_key, instr(chat_key, ':') + 1) = ?`;
+    params.push(opts.chatId);
   }
   // Time filter lives in SQL: filtering after the LIMIT silently dropped older
   // matches whenever 200+ newer rows outranked them.
@@ -390,14 +391,20 @@ export function pendingTasks(chatKey?: string): TaskRow[] {
 }
 
 export function countPendingTasks(chatKey: string): number {
-  return pendingTasks(chatKey).length;
+  const [channel, ...rest] = chatKey.split(":");
+  return (db().query("SELECT COUNT(*) AS n FROM tasks WHERE status = 'pending' AND channel = ? AND chat_id = ?")
+    .get(channel, rest.join(":")) as { n: number }).n; // pendingTasks caps at 50, so .length undercounted
 }
 
-export function finishTask(id: number, status: "done" | "failed", result: string, repeatMs: number | null): void {
+export function finishTask(
+  id: number, status: "done" | "failed", result: string, repeatMs: number | null, now = Date.now(),
+): void {
   if (repeatMs) {
-    // recurring: roll forward instead of closing
-    db().query("UPDATE tasks SET status = 'pending', run_at = run_at + ?, last_result = ? WHERE id = ?")
-      .run(repeatMs, result.slice(0, 500), id);
+    // Roll to the next slot after now: plain run_at + repeat fired a burst of
+    // catch-up runs (one per tick) after the server had been down.
+    db().query(`UPDATE tasks SET status = 'pending', last_result = ?4,
+      run_at = run_at + ?1 * (MAX(0, (?2 - run_at) / ?1) + 1) WHERE id = ?3`)
+      .run(Math.trunc(repeatMs), Math.trunc(now), id, result.slice(0, 500));
   } else {
     db().query("UPDATE tasks SET status = ?, last_result = ? WHERE id = ?")
       .run(status, result.slice(0, 500), id);
@@ -543,21 +550,22 @@ export function searchDigests(chatKey: string, query: string, limit = 2): Digest
 }
 
 /**
- * Keep raw chat history bounded. Whole months are digested first, then pruned
- * on the month boundary, so nothing is deleted before it has a summary.
- * Digests are never deleted: the agent remembers months and years back.
+ * Raw chat history is kept forever unless MESSAGE_RETENTION_DAYS > 0 (small
+ * disks). Then whole months are digested first and pruned on the month
+ * boundary, so nothing is deleted before it has a summary.
  */
 export function pruneRetention(): void {
   try {
-    const days = Math.max(1, parseInt(process.env.MESSAGE_RETENTION_DAYS ?? "365", 10) || 365);
+    const days = parseInt(process.env.MESSAGE_RETENTION_DAYS ?? "0", 10) || 0;
     const uploadDays = Math.max(1, parseInt(process.env.UPLOAD_RETENTION_DAYS ?? "30", 10) || 30);
     const d = db();
+    d.query("DELETE FROM uploads WHERE ts < datetime('now', ?)").run(`-${uploadDays} days`);
+    if (days <= 0) return; // default: every message kept word for word, nothing summarised away
     const edge = (d.query("SELECT datetime('now', ?) AS t").get(`-${days} days`) as { t: string }).t;
     const cutoff = `${edge.slice(0, 7)}-01 00:00:00`;
     rollupDigests(cutoff);
     d.query("DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE ts < ?)").run(cutoff);
     d.query("DELETE FROM messages WHERE ts < ?").run(cutoff);
-    d.query("DELETE FROM uploads WHERE ts < datetime('now', ?)").run(`-${uploadDays} days`);
   } catch { /* retention is best-effort; heartbeat remains available */ }
 }
 

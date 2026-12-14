@@ -494,9 +494,9 @@ export async function handleCommand(line: string, ctx: CmdCtx): Promise<CmdResul
       if (!arg) return { handled: true, reply: "Search what? e.g. /search deploy quiz" };
       // Privacy guardrail: admins search everything; guests/strangers only
       // their own chat, and never see the (private) facts table.
-      const [, ...rest] = ctx.chatKey.split(":");
+      const [chan, ...rest] = ctx.chatKey.split(":");
       const facts = admin ? searchFacts(arg, 4) : [];
-      const hits = searchMessages(arg, { limit: 8, chatId: admin ? undefined : rest.join(":") });
+      const hits = searchMessages(arg, admin ? { limit: 8 } : { limit: 8, channel: chan, chatId: rest.join(":") });
       if (!hits.length && !facts.length) {
         return { handled: true, reply: admin ? `Nothing found for "${arg}".` : `Nothing in our conversation matches "${arg}".` };
       }
