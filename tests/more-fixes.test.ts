@@ -5,6 +5,10 @@
  */
 import "./setup";
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { acquireDaemonLock } from "../src/enforce";
 import {
   addTask, countPendingTasks, db, dueTasks, finishTask, logMessage, pruneRetention, searchMessages,
 } from "../src/db";
@@ -43,5 +47,14 @@ describe("retention default", () => {
     pruneRetention();
     const n = (db().query("SELECT COUNT(*) AS n FROM messages WHERE chat_id = 'keep1'").get() as { n: number }).n;
     expect(n).toBe(1);
+  });
+});
+
+describe("daemon lock", () => {
+  test("first start on a fresh install (no data dir yet) takes the lock", () => {
+    const lockPath = join(mkdtempSync(join(tmpdir(), "lock-")), "not-created-yet", "daemon.lock");
+    const release = acquireDaemonLock(lockPath);
+    expect(release).not.toBeNull();
+    release!();
   });
 });

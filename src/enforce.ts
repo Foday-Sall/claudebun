@@ -12,8 +12,8 @@
  * (src/hooks/bash-confirm.ts), which must stay side-effect-free — so this
  * file may only use node: builtins. No config/db imports, ever.
  */
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, normalize, sep } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 
 /** Messaging-channel plugins that must never load — the daemon owns the channels. */
 export const BANNED_PLUGINS = ["telegram@claude-plugins-official", "whatsapp@gowa"] as const;
@@ -155,6 +155,7 @@ export function acquireDaemonLock(lockPath: string): (() => void) | null {
     // ENOENT (no lock) or ESRCH (stale lock) → take it below
   }
   try {
+    mkdirSync(dirname(lockPath), { recursive: true }); // fresh install: data/ may not exist yet
     rmSync(lockPath, { force: true }); // clear the stale entry for an atomic take-over
     writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
   } catch {
